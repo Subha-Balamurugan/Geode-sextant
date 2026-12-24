@@ -133,8 +133,8 @@ function createAmbientMotes() {
       speedY: -8 - Math.random() * 14,
       driftPhase: Math.random() * Math.PI * 2,
       driftSpeed: 0.4 + Math.random() * 0.7,
-      alpha: 0.14 + Math.random() * 0.34,
-      hue: Math.random() > 0.35 ? 'amethyst' : 'brass',
+      alpha: 0.12 + Math.random() * 0.25,
+      hue: Math.random() > 0.45 ? 'amethyst' : 'cyan',
     });
   }
   return motes;
@@ -382,6 +382,163 @@ function renderViewportBackdrop() {
 }
 
 /**
+ * Draws the crystalline cavern and its glowing navigation channel.
+ */
+function renderCaveEnvironment() {
+  const base = ctx.createLinearGradient(0, 0, 0, GAME_CONFIG.height);
+  base.addColorStop(0, '#101126');
+  base.addColorStop(0.52, '#11172c');
+  base.addColorStop(1, '#090d1d');
+  ctx.fillStyle = base;
+  ctx.fillRect(0, 0, GAME_CONFIG.width, GAME_CONFIG.height);
+
+  const cavernGlow = ctx.createRadialGradient(640, 350, 25, 640, 350, 590);
+  cavernGlow.addColorStop(0, 'rgba(42, 69, 117, 0.28)');
+  cavernGlow.addColorStop(0.48, 'rgba(32, 37, 83, 0.15)');
+  cavernGlow.addColorStop(1, 'rgba(7, 9, 23, 0)');
+  ctx.fillStyle = cavernGlow;
+  ctx.fillRect(0, 0, GAME_CONFIG.width, GAME_CONFIG.height);
+
+  const wallGradient = ctx.createLinearGradient(0, 0, 245, 0);
+  wallGradient.addColorStop(0, '#090b19');
+  wallGradient.addColorStop(0.58, '#17152e');
+  wallGradient.addColorStop(1, 'rgba(31, 30, 64, 0.2)');
+
+  ctx.fillStyle = wallGradient;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(185, 0);
+  ctx.lineTo(158, 88);
+  ctx.lineTo(207, 154);
+  ctx.lineTo(151, 229);
+  ctx.lineTo(184, 306);
+  ctx.lineTo(139, 391);
+  ctx.lineTo(188, 470);
+  ctx.lineTo(145, 556);
+  ctx.lineTo(202, 639);
+  ctx.lineTo(176, GAME_CONFIG.height);
+  ctx.lineTo(0, GAME_CONFIG.height);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.save();
+  ctx.translate(GAME_CONFIG.width, 0);
+  ctx.scale(-1, 1);
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(185, 0);
+  ctx.lineTo(158, 88);
+  ctx.lineTo(207, 154);
+  ctx.lineTo(151, 229);
+  ctx.lineTo(184, 306);
+  ctx.lineTo(139, 391);
+  ctx.lineTo(188, 470);
+  ctx.lineTo(145, 556);
+  ctx.lineTo(202, 639);
+  ctx.lineTo(176, GAME_CONFIG.height);
+  ctx.lineTo(0, GAME_CONFIG.height);
+  ctx.closePath();
+  const mirroredWallGradient = ctx.createLinearGradient(0, 0, 245, 0);
+  mirroredWallGradient.addColorStop(0, '#090b19');
+  mirroredWallGradient.addColorStop(0.58, '#17152e');
+  mirroredWallGradient.addColorStop(1, 'rgba(31, 30, 64, 0.2)');
+  ctx.fillStyle = mirroredWallGradient;
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(116, 110, 190, 0.16)';
+  ctx.beginPath();
+  ctx.moveTo(185, 0);
+  ctx.lineTo(158, 88);
+  ctx.lineTo(207, 154);
+  ctx.lineTo(151, 229);
+  ctx.lineTo(184, 306);
+  ctx.lineTo(139, 391);
+  ctx.lineTo(188, 470);
+  ctx.lineTo(145, 556);
+  ctx.lineTo(202, 639);
+  ctx.lineTo(176, GAME_CONFIG.height);
+  ctx.stroke();
+  ctx.translate(GAME_CONFIG.width, 0);
+  ctx.scale(-1, 1);
+  ctx.beginPath();
+  ctx.moveTo(185, 0);
+  ctx.lineTo(158, 88);
+  ctx.lineTo(207, 154);
+  ctx.lineTo(151, 229);
+  ctx.lineTo(184, 306);
+  ctx.lineTo(139, 391);
+  ctx.lineTo(188, 470);
+  ctx.lineTo(145, 556);
+  ctx.lineTo(202, 639);
+  ctx.lineTo(176, GAME_CONFIG.height);
+  ctx.stroke();
+  ctx.restore();
+
+  const routeAlpha = gameState.status === GAME_STATUS.MENU ? 0.34 : 0.72;
+  ctx.save();
+  ctx.globalAlpha = routeAlpha;
+  ctx.beginPath();
+  ctx.moveTo(640, 746);
+  ctx.bezierCurveTo(630, 638, 550, 592, 663, 519);
+  ctx.bezierCurveTo(777, 445, 559, 415, 632, 339);
+  ctx.bezierCurveTo(693, 275, 729, 258, 640, 190);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  ctx.strokeStyle = 'rgba(50, 225, 255, 0.18)';
+  ctx.lineWidth = 104;
+  ctx.shadowColor = '#27dfff';
+  ctx.shadowBlur = 42;
+  ctx.stroke();
+
+  const laneGradient = ctx.createLinearGradient(540, 690, 740, 200);
+  laneGradient.addColorStop(0, 'rgba(28, 126, 198, 0.5)');
+  laneGradient.addColorStop(0.48, 'rgba(47, 216, 236, 0.4)');
+  laneGradient.addColorStop(1, 'rgba(105, 142, 255, 0.22)');
+  ctx.shadowBlur = 18;
+  ctx.strokeStyle = laneGradient;
+  ctx.lineWidth = 66;
+  ctx.stroke();
+
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = 'rgba(178, 250, 255, 0.3)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([7, 16]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  const waypoints = [
+    { x: 640, y: 620, r: 7 },
+    { x: 663, y: 519, r: 9 },
+    { x: 632, y: 339, r: 8 },
+    { x: 640, y: 190, r: 6 },
+  ];
+  for (let i = 0; i < waypoints.length; i += 1) {
+    const point = waypoints[i];
+    const pulse = 0.78 + 0.22 * Math.sin(gameState.time * 2 + i);
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, point.r * pulse, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(166, 250, 255, 0.85)';
+    ctx.shadowColor = '#52eaff';
+    ctx.shadowBlur = 18;
+    ctx.fill();
+  }
+  ctx.restore();
+
+  drawCrystalCluster(37, 126, 132, 1.34, 0.66);
+  drawCrystalCluster(20, 350, 106, 1.62, 0.54);
+  drawCrystalCluster(42, 592, 152, 1.27, 0.67);
+  drawCrystalCluster(1242, 140, 142, -1.3, 0.64);
+  drawCrystalCluster(1260, 385, 115, -1.55, 0.56);
+  drawCrystalCluster(1228, 615, 154, -1.82, 0.68);
+  drawCrystalCluster(348, 19, 76, 3.02, 0.32);
+  drawCrystalCluster(935, 704, 92, -0.12, 0.34);
+}
+
+/**
  * Draws a decorative crystal facet polygon (non-interactive background art).
  */
 function drawCrystalCluster(x, y, size, rotation, alpha) {
@@ -389,11 +546,13 @@ function drawCrystalCluster(x, y, size, rotation, alpha) {
   ctx.translate(x, y);
   ctx.rotate(rotation);
   ctx.globalAlpha = alpha;
+  ctx.shadowColor = 'rgba(94, 207, 255, 0.62)';
+  ctx.shadowBlur = size * 0.16;
 
   const shards = [
-    { ox: 0, oy: 0, w: size * 0.42, h: size, tilt: 0, color: '#5c469c' },
-    { ox: -size * 0.34, oy: size * 0.14, w: size * 0.32, h: size * 0.72, tilt: -0.34, color: '#3f356e' },
-    { ox: size * 0.34, oy: size * 0.18, w: size * 0.3, h: size * 0.65, tilt: 0.36, color: '#7858c8' },
+    { ox: 0, oy: 0, w: size * 0.42, h: size, tilt: 0, color: '#4289b6' },
+    { ox: -size * 0.34, oy: size * 0.14, w: size * 0.32, h: size * 0.72, tilt: -0.34, color: '#453d82' },
+    { ox: size * 0.34, oy: size * 0.18, w: size * 0.3, h: size * 0.65, tilt: 0.36, color: '#8065d0' },
   ];
 
   for (let i = 0; i < shards.length; i += 1) {
@@ -410,17 +569,27 @@ function drawCrystalCluster(x, y, size, rotation, alpha) {
     ctx.lineTo(-s.w * 0.5, -s.h * 0.12);
     ctx.closePath();
 
-    ctx.fillStyle = s.color;
+    const facet = ctx.createLinearGradient(-s.w * 0.4, -s.h * 0.4, s.w * 0.45, s.h * 0.4);
+    facet.addColorStop(0, '#a5f4ff');
+    facet.addColorStop(0.22, s.color);
+    facet.addColorStop(1, '#171b45');
+    ctx.fillStyle = facet;
     ctx.fill();
-    ctx.strokeStyle = 'rgba(220, 200, 255, 0.28)';
+    ctx.strokeStyle = 'rgba(177, 238, 255, 0.48)';
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
-    // Inner bevel highlight
+    ctx.beginPath();
+    ctx.moveTo(0, -s.h * 0.55);
+    ctx.lineTo(s.w * 0.5, -s.h * 0.12);
+    ctx.lineTo(s.w * 0.08, s.h * 0.45);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(186, 249, 255, 0.2)';
+    ctx.fill();
     ctx.beginPath();
     ctx.moveTo(0, -s.h * 0.55);
     ctx.lineTo(s.w * 0.08, s.h * 0.45);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+    ctx.strokeStyle = 'rgba(230, 255, 255, 0.54)';
     ctx.lineWidth = 1;
     ctx.stroke();
 
@@ -520,7 +689,9 @@ function renderAmbientMotes() {
     ctx.fillStyle =
       mote.hue === 'brass'
         ? `rgba(240, 204, 128, ${mote.alpha * pulse})`
-        : `rgba(184, 152, 255, ${mote.alpha * pulse})`;
+        : mote.hue === 'cyan'
+          ? `rgba(119, 231, 255, ${mote.alpha * pulse})`
+          : `rgba(184, 152, 255, ${mote.alpha * pulse})`;
     ctx.fill();
   }
 }
@@ -535,13 +706,13 @@ function renderStageFrame() {
   const h = GAME_CONFIG.height - pad * 2;
 
   ctx.save();
-  ctx.strokeStyle = 'rgba(219, 178, 98, 0.16)';
+  ctx.strokeStyle = 'rgba(109, 174, 224, 0.16)';
   ctx.lineWidth = 1.5;
   ctx.strokeRect(pad, pad, w, h);
 
   // Subtle corner brass accents
   const corner = 24;
-  ctx.strokeStyle = 'rgba(232, 198, 122, 0.5)';
+  ctx.strokeStyle = 'rgba(129, 220, 255, 0.46)';
   ctx.lineWidth = 2.5;
   const corners = [
     [pad, pad, 1, 1],
@@ -645,11 +816,7 @@ function renderMenuScreen() {
   const cx = GAME_CONFIG.width / 2;
   const cy = GAME_CONFIG.height / 2;
 
-  // Decorative background crystal clusters and brass sextant emblem
-  drawCrystalCluster(148, 570, 190, -0.18, 0.42);
-  drawCrystalCluster(1132, 560, 210, 0.2, 0.4);
-  drawCrystalCluster(192, 145, 95, 2.7, 0.18);
-  drawCrystalCluster(1090, 150, 110, -2.6, 0.18);
+  // The cave and sea lane sit beneath the title treatment.
   drawSextantEmblem(cx, cy - 16, 250, gameState.time);
 
   // Small project code eyebrow
@@ -760,6 +927,7 @@ function render() {
   ctx.setTransform(dpr * scale, 0, 0, dpr * scale, offsetX * dpr, offsetY * dpr);
 
   // 3. Draw ambient atmosphere and stage frame
+  renderCaveEnvironment();
   renderAmbientMotes();
   renderStageFrame();
 
