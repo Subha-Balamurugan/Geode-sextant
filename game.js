@@ -1,32 +1,38 @@
 'use strict';
 
 /* ==========================================================================
-   G0680: Geode Sextant - Game Setup & Responsive Canvas Foundation
-   Note: Gameplay logic is intentionally not implemented yet.
+   G0680: Geode Sextant - Main Canvas Screen, State System & Game Loop
+   Note: Actual gameplay mechanics are intentionally not implemented yet.
    ========================================================================== */
 
 /**
- * Valid high-level lifecycle states for the game.
+ * High-level game state identifiers.
  */
 const GAME_STATUS = Object.freeze({
-  INITIALIZING: 'INITIALIZING',
-  READY: 'READY',
+  MENU: 'MENU',
   PLAYING: 'PLAYING',
-  PAUSED: 'PAUSED',
+  LEVEL_COMPLETE: 'LEVEL_COMPLETE',
+  WIN: 'WIN',
   GAME_OVER: 'GAME_OVER',
 });
 
 /**
- * Centralized default configuration for canvas dimensions,
- * player state, level state, and game status.
+ * Centralized default configuration for virtual canvas space,
+ * player state, level state, and initial game status.
  */
 const GAME_CONFIG = {
-  // Logical canvas dimensions in CSS pixels (updated dynamically on resize)
+  // Fixed 16:9 virtual design resolution used for undistorted uniform scaling
   width: 1280,
   height: 720,
 
-  // Cap device pixel ratio to keep HiDPI rendering sharp without excessive cost
+  // Cap device pixel ratio for crisp HiDPI rendering without excessive GPU cost
   maxDevicePixelRatio: 2,
+
+  // Clamp frame delta to prevent large simulation jumps after tab switches
+  maxDeltaTime: 0.05,
+
+  // Ambient dust motes purely for menu/backdrop atmosphere
+  ambientMoteCount: 32,
 
   // Initial placeholder player state
   player: {
@@ -47,7 +53,7 @@ const GAME_CONFIG = {
   },
 
   // Initial game lifecycle status
-  status: GAME_STATUS.INITIALIZING,
+  status: GAME_STATUS.MENU,
 };
 
 /**
@@ -56,19 +62,245 @@ const GAME_CONFIG = {
 const gameState = {
   width: GAME_CONFIG.width,
   height: GAME_CONFIG.height,
-  dpr: 1,
+  viewport: {
+    displayWidth: GAME_CONFIG.width,
+    displayHeight: GAME_CONFIG.height,
+    dpr: 1,
+    scale: 1,
+    offsetX: 0,
+    offsetY: 0,
+  },
   player: { ...GAME_CONFIG.player },
   level: { ...GAME_CONFIG.level },
   status: GAME_CONFIG.status,
+  time: 0,
+  stateTime: 0,
 };
 
-/** References to the canvas element and its 2D rendering context. */
+/**
+ * Canvas UI button definitions in virtual (1280 x 720) coordinates.
+ */
+const BUTTONS = {
+  play: {
+    id: 'play',
+    label: 'PLAY',
+    x: GAME_CONFIG.width / 2 - 125,
+    y: 448,
+    width: 250,
+    height: 62,
+  },
+  backToMenu: {
+    id: 'backToMenu',
+    label: 'MENU',
+    x: GAME_CONFIG.width / 2 - 105,
+    y: 452,
+    width: 210,
+    height: 54,
+  },
+};
+
+/** Pointer tracking state in virtual canvas coordinates. */
+const pointer = {
+  x: -1,
+  y: -1,
+  isDown: false,
+  hoveredButtonId: null,
+};
+
+/** References to the canvas element, 2D context, and animation loop tracking. */
 let canvas = null;
 let ctx = null;
+let animationFrameId = null;
+let lastFrameTime = 0;
+
+/** Decorative ambient motes rendered smoothly in the background. */
+let ambientMotes = [];
+
+/* --------------------------------------------------------------------------
+   Decorative Scene Helpers
+   -------------------------------------------------------------------------- */
 
 /**
- * Resizes the canvas backing buffer to match the full-screen container
- * while preserving crisp rendering on high-DPI displays.
+ * Creates deterministic-feeling ambient dust motes in virtual canvas space.
+ */
+function createAmbientMotes() {
+  const motes = [];
+  for (let i = 0; i < GAME_CONFIG.ambientMoteCount; i += 1) {
+    motes.push({
+      x: Math.random() * GAME_CONFIG.width,
+      y: Math.random() * GAME_CONFIG.height,
+      radius: 1.2 + Math.random() * 2.4,
+      speedY: -8 - Math.random() * 14,
+      driftPhase: Math.random() * Math.PI * 2,
+      driftSpeed: 0.4 + Math.random() * 0.7,
+      alpha: 0.14 + Math.random() * 0.34,
+      hue: Math.random() > 0.35 ? 'amethyst' : 'brass',
+    });
+  }
+  return motes;
+}
+
+/**
+ * Returns the active interactive button(s) for the current game state.
+ */
+function getActiveButtons() {
+  if (gameState.status === GAME_STATUS.MENU) {
+    return [BUTTONS.play];
+  }
+  if (
+    gameState.status === GAME_STATUS.PLAYING ||
+    gameState.status === GAME_STATUS.LEVEL_COMPLETE ||
+    gameState.status === GAME_STATUS.WIN ||
+    gameState.status === GAME_STATUS.GAME_OVER
+  ) {
+    return [BUTTONS.backToMenu];
+  }
+  return [];
+}
+
+/**
+ * Checks whether a virtual point lies inside a rectangular button.
+ */
+function isPointInButton(px, py, btn) {
+  return (
+    px >= btn.x &&
+    px <= btn.x + btn.width &&
+    py >= btn.y &&
+    py <= btn.y + btn.height
+  );
+}
+
+/**
+ * Converts browser viewport coordinates into virtual (1280 x 720) coordinates.
+ */
+function screenToVirtual(clientX, clientY) {
+  if (!canvas) {
+    return { x: -1, y: -1 };
+  }
+  const rect = canvas.getBoundingClientRect();
+  const localX = clientX - rect.left;
+  const localY = clientY - rect.top;
+  const { scale, offsetX, offsetY } = gameState.viewport;
+
+  return {
+    x: (localX - offsetX) / scale,
+    y: (localY - offsetY) / scale,
+  };
+}
+
+/**
+ * Updates hovered button state and pointer cursor style.
+ */
+function updateHoverState() {
+  const buttons = getActiveButtons();
+  let hovered = null;
+
+  for (let i = 0; i < buttons.length; i += 1) {
+    if (isPointInButton(pointer.x, pointer.y, buttons[i])) {
+      hovered = buttons[i].id;
+      break;
+    }
+  }
+
+  pointer.hoveredButtonId = hovered;
+  if (canvas) {
+    canvas.style.cursor = hovered ? 'pointer' : 'default';
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Game State Management
+   -------------------------------------------------------------------------- */
+
+/**
+ * Transitions the game to a validated state in GAME_STATUS.
+ */
+function setGameState(nextStatus) {
+  if (!Object.values(GAME_STATUS).includes(nextStatus)) {
+    console.warn(`Ignored invalid game state transition: "${nextStatus}"`);
+    return;
+  }
+
+  if (gameState.status === nextStatus) {
+    return;
+  }
+
+  gameState.status = nextStatus;
+  gameState.stateTime = 0;
+  pointer.isDown = false;
+  updateHoverState();
+}
+
+/**
+ * Handles activation of a canvas UI button.
+ */
+function handleButtonClick(buttonId) {
+  if (buttonId === 'play') {
+    setGameState(GAME_STATUS.PLAYING);
+  } else if (buttonId === 'backToMenu') {
+    setGameState(GAME_STATUS.MENU);
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Input Handlers
+   -------------------------------------------------------------------------- */
+
+function handlePointerMove(event) {
+  const pt = screenToVirtual(event.clientX, event.clientY);
+  pointer.x = pt.x;
+  pointer.y = pt.y;
+  updateHoverState();
+}
+
+function handlePointerDown(event) {
+  const pt = screenToVirtual(event.clientX, event.clientY);
+  pointer.x = pt.x;
+  pointer.y = pt.y;
+  pointer.isDown = true;
+  updateHoverState();
+}
+
+function handlePointerUp(event) {
+  const pt = screenToVirtual(event.clientX, event.clientY);
+  pointer.x = pt.x;
+  pointer.y = pt.y;
+
+  const wasDown = pointer.isDown;
+  pointer.isDown = false;
+  updateHoverState();
+
+  if (wasDown && pointer.hoveredButtonId) {
+    handleButtonClick(pointer.hoveredButtonId);
+  }
+}
+
+function handlePointerLeave() {
+  pointer.x = -1;
+  pointer.y = -1;
+  pointer.isDown = false;
+  updateHoverState();
+}
+
+function handleKeyDown(event) {
+  if (gameState.status === GAME_STATUS.MENU) {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      setGameState(GAME_STATUS.PLAYING);
+    }
+  } else if (event.key === 'Escape') {
+    event.preventDefault();
+    setGameState(GAME_STATUS.MENU);
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Responsive Canvas Scaling (Uniform / Aspect-Ratio Preserving)
+   -------------------------------------------------------------------------- */
+
+/**
+ * Resizes the canvas backing buffer to match the full viewport and calculates
+ * a uniform scale transform so virtual 1280x720 content never distorts.
  */
 function resizeCanvas() {
   if (!canvas || !ctx) {
@@ -76,102 +308,533 @@ function resizeCanvas() {
   }
 
   const container = canvas.parentElement;
-  const displayWidth = container ? container.clientWidth : window.innerWidth;
-  const displayHeight = container ? container.clientHeight : window.innerHeight;
+  const displayWidth = Math.max(1, container ? container.clientWidth : window.innerWidth);
+  const displayHeight = Math.max(1, container ? container.clientHeight : window.innerHeight);
   const dpr = Math.min(
     window.devicePixelRatio || 1,
     GAME_CONFIG.maxDevicePixelRatio
   );
 
-  // Sync logical dimensions in the centralized game state
-  gameState.width = Math.max(1, displayWidth);
-  gameState.height = Math.max(1, displayHeight);
-  gameState.dpr = dpr;
+  // Uniform scale ensures circles and UI retain true proportions at any ratio
+  const scale = Math.min(
+    displayWidth / GAME_CONFIG.width,
+    displayHeight / GAME_CONFIG.height
+  );
+  const offsetX = (displayWidth - GAME_CONFIG.width * scale) / 2;
+  const offsetY = (displayHeight - GAME_CONFIG.height * scale) / 2;
 
-  // Match the backing store size to physical pixels for sharp graphics
-  canvas.width = Math.round(gameState.width * dpr);
-  canvas.height = Math.round(gameState.height * dpr);
+  gameState.viewport.displayWidth = displayWidth;
+  gameState.viewport.displayHeight = displayHeight;
+  gameState.viewport.dpr = dpr;
+  gameState.viewport.scale = scale;
+  gameState.viewport.offsetX = offsetX;
+  gameState.viewport.offsetY = offsetY;
 
-  // Scale drawing operations so coordinates correspond to CSS pixels
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  // Match physical pixel buffer to avoid blurriness on high-DPI displays
+  canvas.width = Math.round(displayWidth * dpr);
+  canvas.height = Math.round(displayHeight * dpr);
 
-  // Keep placeholder player coordinates centered before gameplay exists
-  if (gameState.status === GAME_STATUS.INITIALIZING || gameState.status === GAME_STATUS.READY) {
-    gameState.player.x = gameState.width / 2;
-    gameState.player.y = gameState.height / 2;
+  updateHoverState();
+}
+
+/* --------------------------------------------------------------------------
+   Game Loop (Update + Render via requestAnimationFrame)
+   -------------------------------------------------------------------------- */
+
+/**
+ * Updates lightweight ambient visuals. No gameplay mechanics run here yet.
+ */
+function update(dt) {
+  gameState.time += dt;
+  gameState.stateTime += dt;
+
+  // Slowly drift ambient motes upward inside the virtual canvas area
+  for (let i = 0; i < ambientMotes.length; i += 1) {
+    const mote = ambientMotes[i];
+    mote.y += mote.speedY * dt;
+    mote.x += Math.sin(gameState.time * mote.driftSpeed + mote.driftPhase) * 10 * dt;
+
+    if (mote.y < -12) {
+      mote.y = GAME_CONFIG.height + 12;
+      mote.x = Math.random() * GAME_CONFIG.width;
+    }
   }
-
-  renderInitialScreen();
 }
 
 /**
- * Draws a minimal, non-gameplay startup screen to verify canvas rendering
- * and responsiveness.
+ * Draws the seamless full-viewport background behind the virtual stage.
  */
-function renderInitialScreen() {
-  if (!ctx) {
-    return;
+function renderViewportBackdrop() {
+  const { displayWidth, displayHeight, dpr } = gameState.viewport;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const cx = displayWidth / 2;
+  const cy = displayHeight / 2;
+  const radius = Math.max(displayWidth, displayHeight) * 0.72;
+
+  const grad = ctx.createRadialGradient(cx, cy, 20, cx, cy, radius);
+  grad.addColorStop(0, '#221c3a');
+  grad.addColorStop(0.5, '#131526');
+  grad.addColorStop(1, '#090a12');
+
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, displayWidth, displayHeight);
+}
+
+/**
+ * Draws a decorative crystal facet polygon (non-interactive background art).
+ */
+function drawCrystalCluster(x, y, size, rotation, alpha) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rotation);
+  ctx.globalAlpha = alpha;
+
+  const shards = [
+    { ox: 0, oy: 0, w: size * 0.42, h: size, tilt: 0, color: '#5c469c' },
+    { ox: -size * 0.34, oy: size * 0.14, w: size * 0.32, h: size * 0.72, tilt: -0.34, color: '#3f356e' },
+    { ox: size * 0.34, oy: size * 0.18, w: size * 0.3, h: size * 0.65, tilt: 0.36, color: '#7858c8' },
+  ];
+
+  for (let i = 0; i < shards.length; i += 1) {
+    const s = shards[i];
+    ctx.save();
+    ctx.translate(s.ox, s.oy);
+    ctx.rotate(s.tilt);
+
+    ctx.beginPath();
+    ctx.moveTo(0, -s.h * 0.55);
+    ctx.lineTo(s.w * 0.5, -s.h * 0.12);
+    ctx.lineTo(s.w * 0.38, s.h * 0.45);
+    ctx.lineTo(-s.w * 0.38, s.h * 0.45);
+    ctx.lineTo(-s.w * 0.5, -s.h * 0.12);
+    ctx.closePath();
+
+    ctx.fillStyle = s.color;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(220, 200, 255, 0.28)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Inner bevel highlight
+    ctx.beginPath();
+    ctx.moveTo(0, -s.h * 0.55);
+    ctx.lineTo(s.w * 0.08, s.h * 0.45);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.restore();
   }
 
-  const { width, height, status, level } = gameState;
-  const centerX = width / 2;
-  const centerY = height / 2;
+  ctx.restore();
+}
 
-  // Subtle dark geode-inspired radial backdrop
-  const bgGradient = ctx.createRadialGradient(
-    centerX,
-    centerY,
-    24,
-    centerX,
-    centerY,
-    Math.max(width, height) * 0.7
-  );
-  bgGradient.addColorStop(0, '#1f253d');
-  bgGradient.addColorStop(1, '#0f111a');
-
-  ctx.fillStyle = bgGradient;
-  ctx.fillRect(0, 0, width, height);
-
-  // Faint concentric framing ring as a visual reference for resizing
-  const ringRadius = Math.max(40, Math.min(width, height) * 0.28);
+/**
+ * Draws a decorative brass sextant emblem centered behind the main title.
+ */
+function drawSextantEmblem(cx, cy, radius, time) {
   ctx.save();
-  ctx.strokeStyle = 'rgba(155, 178, 255, 0.14)';
-  ctx.lineWidth = 1.5;
+  ctx.translate(cx, cy);
+
+  // Soft radiant halo behind the brass rings
+  const halo = ctx.createRadialGradient(0, 0, radius * 0.1, 0, 0, radius * 1.15);
+  halo.addColorStop(0, 'rgba(138, 102, 232, 0.18)');
+  halo.addColorStop(0.6, 'rgba(219, 178, 98, 0.07)');
+  halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = halo;
   ctx.beginPath();
-  ctx.arc(centerX, centerY, ringRadius, 0, Math.PI * 2);
+  ctx.arc(0, 0, radius * 1.15, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Outer graduated brass compass ring (slow ambient rotation)
+  ctx.save();
+  ctx.rotate(time * 0.045);
+  ctx.strokeStyle = 'rgba(219, 178, 98, 0.26)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
   ctx.stroke();
 
-  // Subtle center crosshair aligned to logical canvas center
-  ctx.strokeStyle = 'rgba(155, 178, 255, 0.1)';
+  // Degree tick marks around outer ring
+  const tickCount = 72;
+  for (let i = 0; i < tickCount; i += 1) {
+    const angle = (i / tickCount) * Math.PI * 2;
+    const isMajor = i % 6 === 0;
+    const inner = radius - (isMajor ? 14 : 6);
+    ctx.strokeStyle = isMajor
+      ? 'rgba(232, 198, 122, 0.4)'
+      : 'rgba(219, 178, 98, 0.18)';
+    ctx.lineWidth = isMajor ? 1.8 : 1;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(angle) * inner, Math.sin(angle) * inner);
+    ctx.lineTo(Math.cos(angle) * radius, Math.sin(angle) * radius);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Counter-rotating inner sextant arc and frame
+  ctx.save();
+  ctx.rotate(-time * 0.03);
+  ctx.strokeStyle = 'rgba(182, 156, 255, 0.22)';
+  ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.moveTo(centerX - ringRadius - 20, centerY);
-  ctx.lineTo(centerX + ringRadius + 20, centerY);
-  ctx.moveTo(centerX, centerY - ringRadius - 20);
-  ctx.lineTo(centerX, centerY + ringRadius + 20);
+  ctx.arc(0, 0, radius * 0.78, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Cardinal hairline cross
+  ctx.strokeStyle = 'rgba(219, 178, 98, 0.15)';
+  ctx.beginPath();
+  ctx.moveTo(-radius * 1.12, 0);
+  ctx.lineTo(radius * 1.12, 0);
+  ctx.moveTo(0, -radius * 1.12);
+  ctx.lineTo(0, radius * 1.12);
+  ctx.stroke();
+
+  // Stylized sextant wedge arc
+  ctx.strokeStyle = 'rgba(232, 198, 122, 0.34)';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius * 0.62, Math.PI * 0.25, Math.PI * 0.75);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(Math.cos(Math.PI * 0.25) * radius * 0.62, Math.sin(Math.PI * 0.25) * radius * 0.62);
+  ctx.moveTo(0, 0);
+  ctx.lineTo(Math.cos(Math.PI * 0.75) * radius * 0.62, Math.sin(Math.PI * 0.75) * radius * 0.62);
   ctx.stroke();
   ctx.restore();
 
-  // Centered project title and status text
+  ctx.restore();
+}
+
+/**
+ * Renders drifting ambient motes in virtual space.
+ */
+function renderAmbientMotes() {
+  for (let i = 0; i < ambientMotes.length; i += 1) {
+    const mote = ambientMotes[i];
+    const pulse = 0.75 + 0.25 * Math.sin(gameState.time * 2.2 + mote.driftPhase);
+    ctx.beginPath();
+    ctx.arc(mote.x, mote.y, mote.radius, 0, Math.PI * 2);
+    ctx.fillStyle =
+      mote.hue === 'brass'
+        ? `rgba(240, 204, 128, ${mote.alpha * pulse})`
+        : `rgba(184, 152, 255, ${mote.alpha * pulse})`;
+    ctx.fill();
+  }
+}
+
+/**
+ * Draws a subtle border frame inside the 1280 x 720 virtual stage so
+ * the single-screen layout reads clearly on ultra-wide or tall viewports.
+ */
+function renderStageFrame() {
+  const pad = 22;
+  const w = GAME_CONFIG.width - pad * 2;
+  const h = GAME_CONFIG.height - pad * 2;
+
+  ctx.save();
+  ctx.strokeStyle = 'rgba(219, 178, 98, 0.16)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(pad, pad, w, h);
+
+  // Subtle corner brass accents
+  const corner = 24;
+  ctx.strokeStyle = 'rgba(232, 198, 122, 0.5)';
+  ctx.lineWidth = 2.5;
+  const corners = [
+    [pad, pad, 1, 1],
+    [pad + w, pad, -1, 1],
+    [pad, pad + h, 1, -1],
+    [pad + w, pad + h, -1, -1],
+  ];
+
+  for (let i = 0; i < corners.length; i += 1) {
+    const [x, y, dx, dy] = corners[i];
+    ctx.beginPath();
+    ctx.moveTo(x, y + corner * dy);
+    ctx.lineTo(x, y);
+    ctx.lineTo(x + corner * dx, y);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Draws a styled brass-and-obsidian button with hover and press feedback.
+ */
+function drawCanvasButton(btn, isPrimary) {
+  const isHovered = pointer.hoveredButtonId === btn.id;
+  const isPressed = isHovered && pointer.isDown;
+  const offsetY = isPressed ? 2 : 0;
+  const x = btn.x;
+  const y = btn.y + offsetY;
+  const { width, height } = btn;
+  const r = 10;
+
+  ctx.save();
+
+  // Glow on hover for the primary Play button
+  if (isHovered && isPrimary) {
+    ctx.shadowColor = 'rgba(232, 198, 122, 0.45)';
+    ctx.shadowBlur = 22;
+  }
+
+  // Rounded rectangle path
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + width - r, y);
+  ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+  ctx.lineTo(x + width, y + height - r);
+  ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+  ctx.lineTo(x + r, y + height);
+  ctx.quadraticCurveTo(x, y + height, x, y + height - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+
+  const fillGrad = ctx.createLinearGradient(x, y, x, y + height);
+  if (isPrimary) {
+    if (isHovered) {
+      fillGrad.addColorStop(0, '#f3d48c');
+      fillGrad.addColorStop(1, '#c89643');
+    } else {
+      fillGrad.addColorStop(0, '#e2bd70');
+      fillGrad.addColorStop(1, '#ad7d35');
+    }
+  } else if (isHovered) {
+    fillGrad.addColorStop(0, 'rgba(92, 70, 156, 0.85)');
+    fillGrad.addColorStop(1, 'rgba(54, 42, 96, 0.92)');
+  } else {
+    fillGrad.addColorStop(0, 'rgba(42, 36, 70, 0.8)');
+    fillGrad.addColorStop(1, 'rgba(24, 21, 44, 0.9)');
+  }
+
+  ctx.fillStyle = fillGrad;
+  ctx.fill();
+
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = isPrimary
+    ? (isHovered ? '#fff2c8' : 'rgba(255, 232, 172, 0.72)')
+    : (isHovered ? 'rgba(232, 198, 122, 0.78)' : 'rgba(219, 178, 98, 0.35)');
+  ctx.lineWidth = isPrimary ? 2.2 : 1.8;
+  ctx.stroke();
+
+  // Button label
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = isPrimary ? '#18121f' : '#eef0f8';
+  ctx.font = isPrimary
+    ? '700 22px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+    : '600 18px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText(btn.label, x + width / 2, y + height / 2 + 1);
+
+  ctx.restore();
+}
+
+/* --------------------------------------------------------------------------
+   State Screen Renderers
+   -------------------------------------------------------------------------- */
+
+/**
+ * Renders the main MENU screen: centered title, description, and Play button.
+ */
+function renderMenuScreen() {
+  const cx = GAME_CONFIG.width / 2;
+  const cy = GAME_CONFIG.height / 2;
+
+  // Decorative background crystal clusters and brass sextant emblem
+  drawCrystalCluster(148, 570, 190, -0.18, 0.42);
+  drawCrystalCluster(1132, 560, 210, 0.2, 0.4);
+  drawCrystalCluster(192, 145, 95, 2.7, 0.18);
+  drawCrystalCluster(1090, 150, 110, -2.6, 0.18);
+  drawSextantEmblem(cx, cy - 16, 250, gameState.time);
+
+  // Small project code eyebrow
   ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  ctx.fillStyle = '#e6e8f0';
-  ctx.font = '600 32px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.fillText('G0680: Geode Sextant', centerX, centerY - 12);
+  ctx.fillStyle = 'rgba(232, 198, 122, 0.82)';
+  ctx.font = '600 15px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText('G 0 6 8 0', cx, 216);
 
-  ctx.fillStyle = '#9aa6c9';
-  ctx.font = '400 14px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  // Main centered game title
+  ctx.shadowColor = 'rgba(130, 96, 224, 0.45)';
+  ctx.shadowBlur = 24;
+  ctx.fillStyle = '#f5f1e6';
+  ctx.font = '700 72px Georgia, "Times New Roman", serif';
+  ctx.fillText('GEODE SEXTANT', cx, 290);
+  ctx.shadowBlur = 0;
+
+  // Delicate brass divider line under title
+  const dividerGrad = ctx.createLinearGradient(cx - 210, 0, cx + 210, 0);
+  dividerGrad.addColorStop(0, 'rgba(219, 178, 98, 0)');
+  dividerGrad.addColorStop(0.5, 'rgba(232, 198, 122, 0.78)');
+  dividerGrad.addColorStop(1, 'rgba(219, 178, 98, 0)');
+  ctx.strokeStyle = dividerGrad;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(cx - 210, 336);
+  ctx.lineTo(cx + 210, 336);
+  ctx.stroke();
+
+  // Short game description
+  ctx.fillStyle = '#c8c4dc';
+  ctx.font = '400 20px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
   ctx.fillText(
-    `Status: ${status}  |  Level ${level.index}: ${level.name}  |  ${width}x${height}`,
-    centerX,
-    centerY + 22
+    'Chart subterranean crystal caverns and align ancient brass bearings',
+    cx,
+    376
   );
+  ctx.fillText(
+    'to reveal hidden constellations beneath the stone.',
+    cx,
+    406
+  );
+
+  ctx.restore();
+
+  // Primary Play button
+  drawCanvasButton(BUTTONS.play, true);
+
+  // Quiet bottom hint
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(182, 178, 210, 0.56)';
+  ctx.font = '400 14px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText('Click PLAY or press Enter to continue', cx, 560);
   ctx.restore();
 }
 
 /**
- * Initializes the canvas, 2D context, resize listener, and game state.
+ * Renders a shared placeholder overlay for non-MENU states until gameplay is built.
+ */
+function renderPlaceholderStateScreen(heading, subtitle) {
+  const cx = GAME_CONFIG.width / 2;
+  const cy = GAME_CONFIG.height / 2;
+
+  drawSextantEmblem(cx, cy - 16, 230, gameState.time);
+
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  ctx.fillStyle = 'rgba(232, 198, 122, 0.8)';
+  ctx.font = '600 14px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText(`STATE: ${gameState.status}`, cx, 248);
+
+  ctx.fillStyle = '#f5f1e6';
+  ctx.font = '700 54px Georgia, "Times New Roman", serif';
+  ctx.fillText(heading, cx, 314);
+
+  ctx.fillStyle = '#c8c4dc';
+  ctx.font = '400 20px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText(subtitle, cx, 374);
+
+  ctx.fillStyle = 'rgba(182, 178, 210, 0.58)';
+  ctx.font = '400 14px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText('Press Esc or click MENU to return', cx, 542);
+
+  ctx.restore();
+
+  drawCanvasButton(BUTTONS.backToMenu, false);
+}
+
+/**
+ * Renders the complete frame using the current game state.
+ */
+function render() {
+  if (!ctx) {
+    return;
+  }
+
+  // 1. Fill entire viewport seamlessly behind the scaled virtual canvas
+  renderViewportBackdrop();
+
+  // 2. Apply uniform scale + centering transform (no aspect-ratio distortion)
+  const { dpr, scale, offsetX, offsetY } = gameState.viewport;
+  ctx.setTransform(dpr * scale, 0, 0, dpr * scale, offsetX * dpr, offsetY * dpr);
+
+  // 3. Draw ambient atmosphere and stage frame
+  renderAmbientMotes();
+  renderStageFrame();
+
+  // 4. Render the active screen for the current state
+  switch (gameState.status) {
+    case GAME_STATUS.MENU:
+      renderMenuScreen();
+      break;
+    case GAME_STATUS.PLAYING:
+      renderPlaceholderStateScreen(
+        'PLAYING',
+        `Level ${gameState.level.index}: ${gameState.level.name} — Gameplay mechanics not added yet.`
+      );
+      break;
+    case GAME_STATUS.LEVEL_COMPLETE:
+      renderPlaceholderStateScreen(
+        'LEVEL COMPLETE',
+        'Sector bearing calibrated. Ready for the next cavity.'
+      );
+      break;
+    case GAME_STATUS.WIN:
+      renderPlaceholderStateScreen(
+        'VICTORY',
+        'All subterranean constellations have been charted.'
+      );
+      break;
+    case GAME_STATUS.GAME_OVER:
+      renderPlaceholderStateScreen(
+        'GAME OVER',
+        'The sextant lost alignment in the cavern depths.'
+      );
+      break;
+    default:
+      renderMenuScreen();
+      break;
+  }
+}
+
+/**
+ * Main requestAnimationFrame loop driving update and render passes.
+ */
+function gameLoop(timestamp) {
+  if (lastFrameTime === 0) {
+    lastFrameTime = timestamp;
+  }
+
+  const rawDelta = (timestamp - lastFrameTime) / 1000;
+  lastFrameTime = timestamp;
+
+  // Clamp delta time so animations stay smooth even after tab switching
+  const deltaTime = Math.min(Math.max(rawDelta, 0), GAME_CONFIG.maxDeltaTime);
+
+  update(deltaTime);
+  render();
+
+  animationFrameId = window.requestAnimationFrame(gameLoop);
+}
+
+/**
+ * Starts the requestAnimationFrame loop if it is not already running.
+ */
+function startGameLoop() {
+  if (animationFrameId !== null) {
+    return;
+  }
+  lastFrameTime = 0;
+  animationFrameId = window.requestAnimationFrame(gameLoop);
+}
+
+/* --------------------------------------------------------------------------
+   Initialization
+   -------------------------------------------------------------------------- */
+
+/**
+ * Initializes the canvas, input listeners, responsive sizing, and game loop.
  */
 function initGame() {
   canvas = document.getElementById('game-canvas');
@@ -186,15 +849,25 @@ function initGame() {
     return;
   }
 
-  // Transition state to READY once the canvas environment is prepared
-  gameState.status = GAME_STATUS.READY;
+  ambientMotes = createAmbientMotes();
+  gameState.status = GAME_STATUS.MENU;
+  gameState.stateTime = 0;
 
-  // Size the canvas initially and keep it responsive to viewport changes
+  // Keep canvas sized and uniformly scaled on viewport resize
   window.addEventListener('resize', resizeCanvas);
+
+  // Pointer and keyboard handlers for canvas UI navigation
+  canvas.addEventListener('pointermove', handlePointerMove);
+  canvas.addEventListener('pointerdown', handlePointerDown);
+  canvas.addEventListener('pointerup', handlePointerUp);
+  canvas.addEventListener('pointerleave', handlePointerLeave);
+  window.addEventListener('keydown', handleKeyDown);
+
   resizeCanvas();
+  startGameLoop();
 }
 
-// Start initialization safely once the DOM is available
+// Start initialization safely once the DOM is ready
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', initGame);
 } else {
