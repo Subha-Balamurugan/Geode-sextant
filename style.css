@@ -1,0 +1,43 @@
+/* ==========================================================================
+   G0680: Geode Sextant - Global & Full-Screen Layout Styles
+   ========================================================================== */
+
+/* Reset default browser spacing and use border-box sizing everywhere */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+/* Lock the page to the full viewport and prevent scrollbars */
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: #0f111a;
+  color: #e6e8f0;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+/* Full-screen game container that hosts the canvas */
+#game-container {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background-color: #0f111a;
+}
+
+/* Fill the container cleanly; internal resolution is synced in game.js */
+#game-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
