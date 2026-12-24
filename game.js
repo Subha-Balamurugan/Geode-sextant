@@ -37,7 +37,7 @@ const GAME_CONFIG = {
   // Initial player spawn and flight state
   player: {
     x: 640,
-    y: 640,
+    y: 620,
     angle: -Math.PI / 2,
     velocityX: 0,
     velocityY: 0,
@@ -95,10 +95,10 @@ const BUTTONS = {
   backToMenu: {
     id: 'backToMenu',
     label: 'MENU',
-    x: GAME_CONFIG.width / 2 - 105,
-    y: 452,
-    width: 210,
-    height: 54,
+    x: GAME_CONFIG.width - 182,
+    y: 32,
+    width: 150,
+    height: 48,
   },
 };
 
@@ -231,7 +231,11 @@ function updateHoverState() {
 
   pointer.hoveredButtonId = hovered;
   if (canvas) {
-    canvas.style.cursor = hovered ? 'pointer' : 'default';
+    canvas.style.cursor = hovered
+      ? 'pointer'
+      : gameState.status === GAME_STATUS.PLAYING
+        ? 'crosshair'
+        : 'default';
   }
 }
 
@@ -1043,6 +1047,28 @@ function drawPlayerShip() {
   ctx.restore();
 }
 
+/**
+ * Draws lightweight navigation controls without obscuring the cavern.
+ */
+function renderNavigationHud() {
+  ctx.save();
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(11, 17, 36, 0.76)';
+  ctx.fillRect(32, 32, 390, 76);
+
+  ctx.fillStyle = '#a8f3ff';
+  ctx.font = '600 13px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText('UNCHARTED CAVITY', 50, 54);
+
+  ctx.fillStyle = 'rgba(230, 238, 255, 0.82)';
+  ctx.font = '400 14px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText('WASD / ARROWS TO SAIL  |  CLICK TO STEER', 50, 82);
+  ctx.restore();
+
+  drawCanvasButton(BUTTONS.backToMenu, false);
+}
+
 /* --------------------------------------------------------------------------
    State Screen Renderers
    -------------------------------------------------------------------------- */
@@ -1175,11 +1201,8 @@ function render() {
       renderMenuScreen();
       break;
     case GAME_STATUS.PLAYING:
-      renderPlaceholderStateScreen(
-        'PLAYING',
-        'WASD / Arrows to sail | Click to steer'
-      );
       drawPlayerShip();
+      renderNavigationHud();
       break;
     case GAME_STATUS.LEVEL_COMPLETE:
       renderPlaceholderStateScreen(
