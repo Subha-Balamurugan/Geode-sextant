@@ -2,7 +2,7 @@
 
 /* ==========================================================================
    G0680: Geode Sextant - Main Canvas Screen, State System & Game Loop
-   Note: Actual gameplay mechanics are intentionally not implemented yet.
+   Note: Puzzle objectives and hazards are not implemented yet.
    ========================================================================== */
 
 /**
@@ -34,13 +34,16 @@ const GAME_CONFIG = {
   // Ambient dust motes purely for menu/backdrop atmosphere
   ambientMoteCount: 32,
 
-  // Initial placeholder player state
+  // Initial player spawn and flight state
   player: {
     x: 640,
-    y: 360,
-    angle: 0,
+    y: 640,
+    angle: -Math.PI / 2,
     velocityX: 0,
     velocityY: 0,
+    collisionRadius: 20,
+    targetX: null,
+    targetY: null,
     active: false,
   },
 
@@ -107,6 +110,18 @@ const pointer = {
   hoveredButtonId: null,
 };
 
+const PLAYER_MOVEMENT_KEYS = new Set([
+  'w',
+  'a',
+  's',
+  'd',
+  'arrowup',
+  'arrowleft',
+  'arrowdown',
+  'arrowright',
+]);
+const pressedKeys = new Set();
+
 /** References to the canvas element, 2D context, and animation loop tracking. */
 let canvas = null;
 let ctx = null;
@@ -170,6 +185,18 @@ function isPointInButton(px, py, btn) {
   );
 }
 
+function getPlayerBounds() {
+  const player = gameState.player;
+  const horizontalInset = Math.max(205, player.collisionRadius + 22);
+  const verticalInset = Math.max(80, player.collisionRadius + 22);
+  return {
+    minX: horizontalInset,
+    maxX: GAME_CONFIG.width - horizontalInset,
+    minY: verticalInset,
+    maxY: GAME_CONFIG.height - verticalInset,
+  };
+}
+
 /**
  * Converts browser viewport coordinates into virtual (1280 x 720) coordinates.
  */
@@ -225,6 +252,17 @@ function setGameState(nextStatus) {
     return;
   }
 
+  if (nextStatus === GAME_STATUS.PLAYING) {
+    Object.assign(gameState.player, GAME_CONFIG.player, { active: true });
+  } else {
+    gameState.player.active = false;
+    gameState.player.velocityX = 0;
+    gameState.player.velocityY = 0;
+    gameState.player.targetX = null;
+    gameState.player.targetY = null;
+    pressedKeys.clear();
+  }
+
   gameState.status = nextStatus;
   gameState.stateTime = 0;
   pointer.isDown = false;
@@ -272,6 +310,11 @@ function handlePointerUp(event) {
 
   if (wasDown && pointer.hoveredButtonId) {
     handleButtonClick(pointer.hoveredButtonId);
+  } else if (wasDown && gameState.status === GAME_STATUS.PLAYING) {
+    const player = gameState.player;
+    const bounds = getPlayerBounds();
+    player.targetX = Math.max(bounds.minX, Math.min(bounds.maxX, pt.x));
+    player.targetY = Math.max(bounds.minY, Math.min(bounds.maxY, pt.y));
   }
 }
 
@@ -283,6 +326,7 @@ function handlePointerLeave() {
 }
 
 function handleKeyDown(event) {
+  const key = event.key.toLowerCase();
   if (gameState.status === GAME_STATUS.MENU) {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
@@ -291,7 +335,23 @@ function handleKeyDown(event) {
   } else if (event.key === 'Escape') {
     event.preventDefault();
     setGameState(GAME_STATUS.MENU);
+  } else if (gameState.status === GAME_STATUS.PLAYING && PLAYER_MOVEMENT_KEYS.has(key)) {
+    event.preventDefault();
+    pressedKeys.add(key);
+    gameState.player.targetX = null;
+    gameState.player.targetY = null;
   }
+}
+
+function handleKeyUp(event) {
+  const key = event.key.toLowerCase();
+  if (PLAYER_MOVEMENT_KEYS.has(key)) {
+    pressedKeys.delete(key);
+  }
+}
+
+function handleWindowBlur() {
+  pressedKeys.clear();
 }
 
 /* --------------------------------------------------------------------------
@@ -342,11 +402,90 @@ function resizeCanvas() {
    -------------------------------------------------------------------------- */
 
 /**
- * Updates lightweight ambient visuals. No gameplay mechanics run here yet.
+ * Applies bounded movement and smooth turning to the exploration ship.
+ */
+function updatePlayer(dt) {
+  const player = gameState.player;
+  if (!player.active) {
+    return;
+  }
+
+  const right = pressedKeys.has('d') || pressedKeys.has('arrowright');
+  const left = pressedKeys.has('a') || pressedKeys.has('arrowleft');
+  const down = pressedKeys.has('s') || pressedKeys.has('arrowdown');
+  const up = pressedKeys.has('w') || pressedKeys.has('arrowup');
+  let axisX = Number(right) - Number(left);
+  let axisY = Number(down) - Number(up);
+  const axisLength = Math.hypot(axisX, axisY);
+  const maxSpeed = 190;
+
+  if (axisLength > 0) {
+    axisX /= axisLength;
+    axisY /= axisLength;
+    player.targetX = null;
+    player.targetY = null;
+    player.velocityX += axisX * 620 * dt;
+    player.velocityY += axisY * 620 * dt;
+  } else if (player.targetX !== null && player.targetY !== null) {
+    const dx = player.targetX - player.x;
+    const dy = player.targetY - player.y;
+    const distance = Math.hypot(dx, dy);
+
+    if (distance < 5) {
+      player.x = player.targetX;
+      player.y = player.targetY;
+      player.velocityX = 0;
+      player.velocityY = 0;
+      player.targetX = null;
+      player.targetY = null;
+    } else {
+      const targetSpeed = Math.min(maxSpeed, distance * 2.5);
+      const blend = 1 - Math.exp(-6 * dt);
+      player.velocityX += (dx / distance * targetSpeed - player.velocityX) * blend;
+      player.velocityY += (dy / distance * targetSpeed - player.velocityY) * blend;
+    }
+  } else {
+    const friction = Math.exp(-4.2 * dt);
+    player.velocityX *= friction;
+    player.velocityY *= friction;
+  }
+
+  const speed = Math.hypot(player.velocityX, player.velocityY);
+  if (speed > maxSpeed) {
+    player.velocityX = player.velocityX / speed * maxSpeed;
+    player.velocityY = player.velocityY / speed * maxSpeed;
+  }
+
+  player.x += player.velocityX * dt;
+  player.y += player.velocityY * dt;
+
+  const bounds = getPlayerBounds();
+  if (player.x < bounds.minX || player.x > bounds.maxX) {
+    player.x = Math.max(bounds.minX, Math.min(bounds.maxX, player.x));
+    player.velocityX = 0;
+  }
+  if (player.y < bounds.minY || player.y > bounds.maxY) {
+    player.y = Math.max(bounds.minY, Math.min(bounds.maxY, player.y));
+    player.velocityY = 0;
+  }
+
+  if (speed > 8) {
+    const targetAngle = Math.atan2(player.velocityY, player.velocityX);
+    const angleDelta = Math.atan2(
+      Math.sin(targetAngle - player.angle),
+      Math.cos(targetAngle - player.angle)
+    );
+    player.angle += angleDelta * (1 - Math.exp(-12 * dt));
+  }
+}
+
+/**
+ * Updates ship navigation and lightweight ambient visuals.
  */
 function update(dt) {
   gameState.time += dt;
   gameState.stateTime += dt;
+  updatePlayer(dt);
 
   // Slowly drift ambient motes upward inside the virtual canvas area
   for (let i = 0; i < ambientMotes.length; i += 1) {
@@ -805,6 +944,105 @@ function drawCanvasButton(btn, isPrimary) {
   ctx.restore();
 }
 
+/**
+ * Draws the player vessel with a luminous hull and a clearly sized hit radius.
+ */
+function drawPlayerShip() {
+  const player = gameState.player;
+  if (!player.active) {
+    return;
+  }
+
+  const speed = Math.hypot(player.velocityX, player.velocityY);
+  const pulse = 0.82 + 0.18 * Math.sin(gameState.time * 6);
+  const exhaustLength = 14 + Math.min(9, speed * 0.045) + pulse * 3;
+
+  ctx.save();
+  ctx.translate(player.x, player.y);
+  ctx.rotate(player.angle + Math.PI / 2);
+
+  const aura = ctx.createRadialGradient(0, 0, 2, 0, 0, 30);
+  aura.addColorStop(0, 'rgba(91, 233, 255, 0.24)');
+  aura.addColorStop(1, 'rgba(91, 233, 255, 0)');
+  ctx.fillStyle = aura;
+  ctx.beginPath();
+  ctx.arc(0, 0, 30, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(0, 0, player.collisionRadius, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(142, 238, 255, 0.28)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(-4, 8);
+  ctx.quadraticCurveTo(0, exhaustLength, 4, 8);
+  ctx.closePath();
+  const exhaust = ctx.createLinearGradient(0, 8, 0, exhaustLength);
+  exhaust.addColorStop(0, 'rgba(123, 238, 255, 0.82)');
+  exhaust.addColorStop(1, 'rgba(109, 115, 255, 0)');
+  ctx.fillStyle = exhaust;
+  ctx.shadowColor = '#55eaff';
+  ctx.shadowBlur = 14;
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  ctx.beginPath();
+  ctx.moveTo(0, -19);
+  ctx.lineTo(7, -9);
+  ctx.lineTo(10, 4);
+  ctx.lineTo(14, 10);
+  ctx.lineTo(5, 8);
+  ctx.lineTo(0, 13);
+  ctx.lineTo(-5, 8);
+  ctx.lineTo(-14, 10);
+  ctx.lineTo(-10, 4);
+  ctx.lineTo(-7, -9);
+  ctx.closePath();
+  const hull = ctx.createLinearGradient(-12, -8, 12, 8);
+  hull.addColorStop(0, '#b8f8ff');
+  hull.addColorStop(0.45, '#e9f5ff');
+  hull.addColorStop(1, '#7c82d8');
+  ctx.fillStyle = hull;
+  ctx.shadowColor = '#60eaff';
+  ctx.shadowBlur = 16;
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = '#f4ffff';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(-7, -7);
+  ctx.lineTo(-10, 4);
+  ctx.lineTo(-3, 6);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(105, 222, 255, 0.85)';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(7, -7);
+  ctx.lineTo(10, 4);
+  ctx.lineTo(3, 6);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(176, 146, 255, 0.8)';
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.ellipse(0, -4, 3.6, 6, 0, 0, Math.PI * 2);
+  const canopy = ctx.createLinearGradient(-3, -10, 3, 2);
+  canopy.addColorStop(0, '#f2ffff');
+  canopy.addColorStop(0.45, '#73edff');
+  canopy.addColorStop(1, '#388bc7');
+  ctx.fillStyle = canopy;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+  ctx.lineWidth = 0.8;
+  ctx.stroke();
+
+  ctx.restore();
+}
+
 /* --------------------------------------------------------------------------
    State Screen Renderers
    -------------------------------------------------------------------------- */
@@ -878,7 +1116,7 @@ function renderMenuScreen() {
 }
 
 /**
- * Renders a shared placeholder overlay for non-MENU states until gameplay is built.
+ * Renders a shared status overlay for states without dedicated screens.
  */
 function renderPlaceholderStateScreen(heading, subtitle) {
   const cx = GAME_CONFIG.width / 2;
@@ -939,8 +1177,9 @@ function render() {
     case GAME_STATUS.PLAYING:
       renderPlaceholderStateScreen(
         'PLAYING',
-        `Level ${gameState.level.index}: ${gameState.level.name} — Gameplay mechanics not added yet.`
+        'WASD / Arrows to sail | Click to steer'
       );
+      drawPlayerShip();
       break;
     case GAME_STATUS.LEVEL_COMPLETE:
       renderPlaceholderStateScreen(
@@ -1030,6 +1269,8 @@ function initGame() {
   canvas.addEventListener('pointerup', handlePointerUp);
   canvas.addEventListener('pointerleave', handlePointerLeave);
   window.addEventListener('keydown', handleKeyDown);
+  window.addEventListener('keyup', handleKeyUp);
+  window.addEventListener('blur', handleWindowBlur);
 
   resizeCanvas();
   startGameLoop();
