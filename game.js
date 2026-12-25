@@ -439,6 +439,14 @@ const BUTTONS = {
     width: 200,
     height: 58,
   },
+  replay: {
+    id: 'replay',
+    label: 'REPLAY',
+    x: GAME_CONFIG.width / 2 - 210,
+    y: 534,
+    width: 200,
+    height: 58,
+  },
   mainMenu: {
     id: 'mainMenu',
     label: 'MAIN MENU',
@@ -939,7 +947,7 @@ function getActiveButtons() {
         : [BUTTONS.retryLevel, BUTTONS.mainMenu];
     case GAME_STATUS.WIN:
     case GAME_STATUS.GAME_OVER:
-      return [BUTTONS.retryLevel, BUTTONS.mainMenu];
+      return [BUTTONS.replay, BUTTONS.mainMenu];
     default:
       return [];
   }
@@ -1073,7 +1081,11 @@ function handleButtonClick(buttonId) {
     setGameState(GAME_STATUS.PAUSED);
   } else if (buttonId === 'resume') {
     setGameState(GAME_STATUS.PLAYING);
-  } else if (buttonId === 'restart' || buttonId === 'retryLevel') {
+  } else if (
+    buttonId === 'restart' ||
+    buttonId === 'retryLevel' ||
+    buttonId === 'replay'
+  ) {
     retryCurrentLevel();
   } else if (buttonId === 'backToMenu' || buttonId === 'mainMenu') {
     setGameState(GAME_STATUS.MENU);
@@ -1295,7 +1307,9 @@ function updatePlayer(dt) {
   }
 
   if (player.routeDistance >= gameState.level.route.length) {
-    setGameState(GAME_STATUS.LEVEL_COMPLETE);
+    setGameState(
+      gameState.level.index === 2 ? GAME_STATUS.WIN : GAME_STATUS.LEVEL_COMPLETE
+    );
   }
 }
 
@@ -2724,7 +2738,7 @@ function renderLevelCompleteScreen() {
   drawCanvasButton(BUTTONS.mainMenu, false);
 }
 
-function renderPlaceholderStateScreen(heading, subtitle) {
+function renderVictoryScreen() {
   const cx = GAME_CONFIG.width / 2;
   const cy = GAME_CONFIG.height / 2;
 
@@ -2734,25 +2748,32 @@ function renderPlaceholderStateScreen(heading, subtitle) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  ctx.fillStyle = 'rgba(232, 198, 122, 0.8)';
+  ctx.fillStyle = 'rgba(125, 255, 220, 0.84)';
   ctx.font = '600 14px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.fillText(`STATE: ${gameState.status}`, cx, 248);
+  ctx.fillText('ECHO CAVERN · FINAL DESTINATION REACHED', cx, 248);
 
-  ctx.fillStyle = '#f5f1e6';
-  ctx.font = '700 54px Georgia, "Times New Roman", serif';
-  ctx.fillText(heading, cx, 314);
+  ctx.shadowColor = 'rgba(105, 255, 219, 0.54)';
+  ctx.shadowBlur = 24;
+  ctx.fillStyle = '#f2fff9';
+  ctx.font = '700 64px Georgia, "Times New Roman", serif';
+  ctx.fillText('VICTORY', cx, 320);
+  ctx.shadowBlur = 0;
 
-  ctx.fillStyle = '#c8c4dc';
-  ctx.font = '400 20px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.fillText(subtitle, cx, 374);
+  ctx.fillStyle = '#c8e8dc';
+  ctx.font = '400 18px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText(
+    'You aligned the sextant, crossed the safe lane, and reached the final beacon.',
+    cx,
+    382
+  );
 
-  ctx.fillStyle = 'rgba(182, 178, 210, 0.58)';
+  ctx.fillStyle = 'rgba(182, 218, 204, 0.68)';
   ctx.font = '400 14px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.fillText('Retry this level or return to the main menu.', cx, 620);
+  ctx.fillText('The Echo Cavern is charted.', cx, 420);
 
   ctx.restore();
 
-  drawCanvasButton(BUTTONS.retryLevel, false);
+  drawCanvasButton(BUTTONS.replay, true);
   drawCanvasButton(BUTTONS.mainMenu, false);
 }
 
@@ -2797,7 +2818,7 @@ function renderGameOverScreen() {
   ctx.fillText(`HULL  0 / ${gameState.player.maxHealth}`, cx, 414);
   ctx.restore();
 
-  drawCanvasButton(BUTTONS.retryLevel, true);
+  drawCanvasButton(BUTTONS.replay, true);
   drawCanvasButton(BUTTONS.mainMenu, false);
 }
 
@@ -2868,10 +2889,7 @@ function render() {
       renderLevelCompleteScreen();
       break;
     case GAME_STATUS.WIN:
-      renderPlaceholderStateScreen(
-        'VICTORY',
-        'All subterranean constellations have been charted.'
-      );
+      renderVictoryScreen();
       break;
     case GAME_STATUS.GAME_OVER:
       renderGameOverScreen();
