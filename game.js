@@ -44,6 +44,8 @@ const GAME_CONFIG = {
     collisionRadius: 20,
     targetX: null,
     targetY: null,
+    routeDistance: 0,
+    targetRouteDistance: null,
     active: false,
   },
 
@@ -81,6 +83,74 @@ const MIRROR_ROTATION_STEP = 5;
 const MIRROR_MIN_ANGLE = 0;
 const MIRROR_MAX_ANGLE = 180;
 const MIRROR_ALIGNMENT_TOLERANCE = 2;
+const NAVIGATION_ROUTE_SAFE_RADIUS = 36;
+const NAVIGATION_ROUTE_SPEED = 150;
+const NAVIGATION_ROUTE_CURVES = [
+  {
+    start: { x: 640, y: 620 },
+    control1: { x: 630, y: 638 },
+    control2: { x: 550, y: 592 },
+    end: { x: 663, y: 519 },
+  },
+  {
+    start: { x: 663, y: 519 },
+    control1: { x: 777, y: 445 },
+    control2: { x: 559, y: 415 },
+    end: { x: 632, y: 339 },
+  },
+  {
+    start: { x: 632, y: 339 },
+    control1: { x: 693, y: 275 },
+    control2: { x: 729, y: 258 },
+    end: { x: 640, y: 245 },
+  },
+];
+
+function getBezierPoint(curve, t) {
+  const inverse = 1 - t;
+  const startWeight = inverse * inverse * inverse;
+  const control1Weight = 3 * inverse * inverse * t;
+  const control2Weight = 3 * inverse * t * t;
+  const endWeight = t * t * t;
+  return {
+    x:
+      curve.start.x * startWeight +
+      curve.control1.x * control1Weight +
+      curve.control2.x * control2Weight +
+      curve.end.x * endWeight,
+    y:
+      curve.start.y * startWeight +
+      curve.control1.y * control1Weight +
+      curve.control2.y * control2Weight +
+      curve.end.y * endWeight,
+  };
+}
+
+function createNavigationRoute() {
+  const points = [];
+  let distance = 0;
+  let previous = null;
+  const samplesPerCurve = 40;
+
+  for (let curveIndex = 0; curveIndex < NAVIGATION_ROUTE_CURVES.length; curveIndex += 1) {
+    const curve = NAVIGATION_ROUTE_CURVES[curveIndex];
+    const firstSample = curveIndex === 0 ? 0 : 1;
+    for (let step = firstSample; step <= samplesPerCurve; step += 1) {
+      const point = getBezierPoint(curve, step / samplesPerCurve);
+      if (previous) {
+        distance += Math.hypot(point.x - previous.x, point.y - previous.y);
+      }
+      points.push({ ...point, distance });
+      previous = point;
+    }
+  }
+
+  return { points, length: distance };
+}
+
+const NAVIGATION_ROUTE = createNavigationRoute();
+const NAVIGATION_DESTINATION =
+  NAVIGATION_ROUTE_CURVES[NAVIGATION_ROUTE_CURVES.length - 1].end;
 
 /**
  * Runtime game state cloned from GAME_CONFIG so defaults remain intact.
@@ -321,6 +391,57 @@ function isSextantAligned() {
   );
 }
 
+function isNavigationRouteActive() {
+  return gameState.status === GAME_STATUS.PLAYING && isSextantAligned();
+}
+
+function getNavigationRoutePosition(routeDistance) {
+  const points = NAVIGATION_ROUTE.points;
+  const distance = Math.max(0, Math.min(NAVIGATION_ROUTE.length, routeDistance));
+  let upperIndex = 1;
+  while (upperIndex < points.length - 1 && points[upperIndex].distance < distance) {
+    upperIndex += 1;
+  }
+
+  const start = points[upperIndex - 1];
+  const end = points[upperIndex];
+  const segmentDistance = end.distance - start.distance;
+  const blend = segmentDistance === 0 ? 0 : (distance - start.distance) / segmentDistance;
+  return {
+    x: start.x + (end.x - start.x) * blend,
+    y: start.y + (end.y - start.y) * blend,
+    angle: Math.atan2(end.y - start.y, end.x - start.x),
+  };
+}
+
+function getNearestNavigationRoutePoint(x, y) {
+  const points = NAVIGATION_ROUTE.points;
+  let closest = null;
+
+  for (let i = 1; i < points.length; i += 1) {
+    const start = points[i - 1];
+    const end = points[i];
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const lengthSquared = dx * dx + dy * dy;
+    const blend = lengthSquared === 0
+      ? 0
+      : Math.max(0, Math.min(1, ((x - start.x) * dx + (y - start.y) * dy) / lengthSquared));
+    const nearestX = start.x + dx * blend;
+    const nearestY = start.y + dy * blend;
+    const separation = Math.hypot(x - nearestX, y - nearestY);
+
+    if (!closest || separation < closest.separation) {
+      closest = {
+        distance: start.distance + (end.distance - start.distance) * blend,
+        separation,
+      };
+    }
+  }
+
+  return closest;
+}
+
 function rotateSelectedMirror(direction) {
   const mirror = gameState.level.mirrors.find(
     (item) => item.id === gameState.level.selectedMirrorId
@@ -337,10 +458,6 @@ function rotateSelectedMirror(direction) {
     )
   );
   mirror.aligned = isMirrorAligned(mirror);
-
-  if (isSextantAligned()) {
-    setGameState(GAME_STATUS.LEVEL_COMPLETE);
-  }
 }
 
 function getMirrorRotationButtons() {
@@ -409,18 +526,6 @@ function isPointInButton(px, py, btn) {
   );
 }
 
-function getPlayerBounds() {
-  const player = gameState.player;
-  const horizontalInset = Math.max(205, player.collisionRadius + 22);
-  const verticalInset = Math.max(80, player.collisionRadius + 22);
-  return {
-    minX: horizontalInset,
-    maxX: GAME_CONFIG.width - horizontalInset,
-    minY: verticalInset,
-    maxY: GAME_CONFIG.height - verticalInset,
-  };
-}
-
 /**
  * Converts browser viewport coordinates into virtual (1280 x 720) coordinates.
  */
@@ -457,9 +562,12 @@ function updateHoverState() {
   if (canvas) {
     const hoveringMirror = gameState.status === GAME_STATUS.PLAYING &&
       getMirrorAtPoint(pointer.x, pointer.y);
+    const hoveringRoute = isNavigationRouteActive() &&
+      getNearestNavigationRoutePoint(pointer.x, pointer.y).separation <=
+        NAVIGATION_ROUTE_SAFE_RADIUS;
     canvas.style.cursor = hovered
       ? 'pointer'
-      : hoveringMirror
+      : hoveringMirror || hoveringRoute
         ? 'pointer'
         : gameState.status === GAME_STATUS.PLAYING
           ? 'crosshair'
@@ -495,6 +603,7 @@ function setGameState(nextStatus) {
     gameState.player.velocityY = 0;
     gameState.player.targetX = null;
     gameState.player.targetY = null;
+    gameState.player.targetRouteDistance = null;
     pressedKeys.clear();
   }
 
@@ -557,10 +666,12 @@ function handlePointerUp(event) {
       return;
     }
 
-    const player = gameState.player;
-    const bounds = getPlayerBounds();
-    player.targetX = Math.max(bounds.minX, Math.min(bounds.maxX, pt.x));
-    player.targetY = Math.max(bounds.minY, Math.min(bounds.maxY, pt.y));
+    if (isNavigationRouteActive()) {
+      const routePoint = getNearestNavigationRoutePoint(pt.x, pt.y);
+      if (routePoint && routePoint.separation <= NAVIGATION_ROUTE_SAFE_RADIUS) {
+        gameState.player.targetRouteDistance = routePoint.distance;
+      }
+    }
   }
 }
 
@@ -592,6 +703,7 @@ function handleKeyDown(event) {
     pressedKeys.add(key);
     gameState.player.targetX = null;
     gameState.player.targetY = null;
+    gameState.player.targetRouteDistance = null;
   }
 }
 
@@ -654,7 +766,7 @@ function resizeCanvas() {
    -------------------------------------------------------------------------- */
 
 /**
- * Applies bounded movement and smooth turning to the exploration ship.
+ * Constrains ship movement to the charted route, which only opens after alignment.
  */
 function updatePlayer(dt) {
   const player = gameState.player;
@@ -662,72 +774,54 @@ function updatePlayer(dt) {
     return;
   }
 
-  const right = pressedKeys.has('d') || pressedKeys.has('arrowright');
-  const left = pressedKeys.has('a') || pressedKeys.has('arrowleft');
-  const down = pressedKeys.has('s') || pressedKeys.has('arrowdown');
-  const up = pressedKeys.has('w') || pressedKeys.has('arrowup');
-  let axisX = Number(right) - Number(left);
-  let axisY = Number(down) - Number(up);
-  const axisLength = Math.hypot(axisX, axisY);
-  const maxSpeed = 190;
+  if (!isNavigationRouteActive()) {
+    player.velocityX = 0;
+    player.velocityY = 0;
+    player.targetRouteDistance = null;
+    return;
+  }
 
-  if (axisLength > 0) {
-    axisX /= axisLength;
-    axisY /= axisLength;
-    player.targetX = null;
-    player.targetY = null;
-    player.velocityX += axisX * 620 * dt;
-    player.velocityY += axisY * 620 * dt;
-  } else if (player.targetX !== null && player.targetY !== null) {
-    const dx = player.targetX - player.x;
-    const dy = player.targetY - player.y;
-    const distance = Math.hypot(dx, dy);
+  const forward = pressedKeys.has('w') || pressedKeys.has('arrowup');
+  const reverse = pressedKeys.has('s') || pressedKeys.has('arrowdown');
+  const direction = Number(forward) - Number(reverse);
+  const previousX = player.x;
+  const previousY = player.y;
 
-    if (distance < 5) {
-      player.x = player.targetX;
-      player.y = player.targetY;
-      player.velocityX = 0;
-      player.velocityY = 0;
-      player.targetX = null;
-      player.targetY = null;
+  if (direction !== 0) {
+    player.targetRouteDistance = null;
+    player.routeDistance += direction * NAVIGATION_ROUTE_SPEED * dt;
+  } else if (player.targetRouteDistance !== null) {
+    const distanceToTarget = player.targetRouteDistance - player.routeDistance;
+    const step = NAVIGATION_ROUTE_SPEED * dt;
+    if (Math.abs(distanceToTarget) <= step) {
+      player.routeDistance = player.targetRouteDistance;
+      player.targetRouteDistance = null;
     } else {
-      const targetSpeed = Math.min(maxSpeed, distance * 2.5);
-      const blend = 1 - Math.exp(-6 * dt);
-      player.velocityX += (dx / distance * targetSpeed - player.velocityX) * blend;
-      player.velocityY += (dy / distance * targetSpeed - player.velocityY) * blend;
+      player.routeDistance += Math.sign(distanceToTarget) * step;
     }
-  } else {
-    const friction = Math.exp(-4.2 * dt);
-    player.velocityX *= friction;
-    player.velocityY *= friction;
+  }
+
+  player.routeDistance = Math.max(0, Math.min(NAVIGATION_ROUTE.length, player.routeDistance));
+  const routePosition = getNavigationRoutePosition(player.routeDistance);
+  player.x = routePosition.x;
+  player.y = routePosition.y;
+  if (dt > 0) {
+    player.velocityX = (player.x - previousX) / dt;
+    player.velocityY = (player.y - previousY) / dt;
   }
 
   const speed = Math.hypot(player.velocityX, player.velocityY);
-  if (speed > maxSpeed) {
-    player.velocityX = player.velocityX / speed * maxSpeed;
-    player.velocityY = player.velocityY / speed * maxSpeed;
-  }
-
-  player.x += player.velocityX * dt;
-  player.y += player.velocityY * dt;
-
-  const bounds = getPlayerBounds();
-  if (player.x < bounds.minX || player.x > bounds.maxX) {
-    player.x = Math.max(bounds.minX, Math.min(bounds.maxX, player.x));
-    player.velocityX = 0;
-  }
-  if (player.y < bounds.minY || player.y > bounds.maxY) {
-    player.y = Math.max(bounds.minY, Math.min(bounds.maxY, player.y));
-    player.velocityY = 0;
-  }
-
   if (speed > 8) {
-    const targetAngle = Math.atan2(player.velocityY, player.velocityX);
+    const targetAngle = routePosition.angle;
     const angleDelta = Math.atan2(
       Math.sin(targetAngle - player.angle),
       Math.cos(targetAngle - player.angle)
     );
     player.angle += angleDelta * (1 - Math.exp(-12 * dt));
+  }
+
+  if (player.routeDistance >= NAVIGATION_ROUTE.length) {
+    setGameState(GAME_STATUS.LEVEL_COMPLETE);
   }
 }
 
@@ -770,6 +864,24 @@ function renderViewportBackdrop() {
 
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, displayWidth, displayHeight);
+}
+
+function traceNavigationRoute() {
+  ctx.beginPath();
+  for (let i = 0; i < NAVIGATION_ROUTE_CURVES.length; i += 1) {
+    const curve = NAVIGATION_ROUTE_CURVES[i];
+    if (i === 0) {
+      ctx.moveTo(curve.start.x, curve.start.y);
+    }
+    ctx.bezierCurveTo(
+      curve.control1.x,
+      curve.control1.y,
+      curve.control2.x,
+      curve.control2.y,
+      curve.end.x,
+      curve.end.y
+    );
+  }
 }
 
 /**
@@ -868,53 +980,55 @@ function renderCaveEnvironment() {
   ctx.stroke();
   ctx.restore();
 
-  const routeAlpha = gameState.status === GAME_STATUS.MENU ? 0.34 : 0.72;
+  const routeActive = isNavigationRouteActive();
+  const routeAlpha = routeActive ? 0.88 : 0.24;
   ctx.save();
   ctx.globalAlpha = routeAlpha;
-  ctx.beginPath();
-  ctx.moveTo(640, 746);
-  ctx.bezierCurveTo(630, 638, 550, 592, 663, 519);
-  ctx.bezierCurveTo(777, 445, 559, 415, 632, 339);
-  ctx.bezierCurveTo(693, 275, 729, 258, 640, 190);
+  traceNavigationRoute();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  ctx.strokeStyle = 'rgba(50, 225, 255, 0.18)';
+  ctx.strokeStyle = routeActive
+    ? 'rgba(50, 225, 255, 0.28)'
+    : 'rgba(113, 144, 190, 0.14)';
   ctx.lineWidth = 104;
-  ctx.shadowColor = '#27dfff';
-  ctx.shadowBlur = 42;
+  ctx.shadowColor = routeActive ? '#27dfff' : '#718db8';
+  ctx.shadowBlur = routeActive ? 42 : 16;
   ctx.stroke();
 
   const laneGradient = ctx.createLinearGradient(540, 690, 740, 200);
-  laneGradient.addColorStop(0, 'rgba(28, 126, 198, 0.5)');
-  laneGradient.addColorStop(0.48, 'rgba(47, 216, 236, 0.4)');
-  laneGradient.addColorStop(1, 'rgba(105, 142, 255, 0.22)');
+  laneGradient.addColorStop(0, routeActive ? 'rgba(28, 126, 198, 0.68)' : 'rgba(39, 57, 88, 0.24)');
+  laneGradient.addColorStop(0.48, routeActive ? 'rgba(47, 216, 236, 0.58)' : 'rgba(55, 73, 107, 0.2)');
+  laneGradient.addColorStop(1, routeActive ? 'rgba(105, 142, 255, 0.36)' : 'rgba(57, 67, 97, 0.18)');
   ctx.shadowBlur = 18;
   ctx.strokeStyle = laneGradient;
   ctx.lineWidth = 66;
   ctx.stroke();
 
   ctx.shadowBlur = 0;
-  ctx.strokeStyle = 'rgba(178, 250, 255, 0.3)';
+  ctx.strokeStyle = routeActive
+    ? 'rgba(178, 250, 255, 0.62)'
+    : 'rgba(140, 159, 190, 0.2)';
   ctx.lineWidth = 2;
   ctx.setLineDash([7, 16]);
   ctx.stroke();
   ctx.setLineDash([]);
 
   const waypoints = [
-    { x: 640, y: 620, r: 7 },
-    { x: 663, y: 519, r: 9 },
-    { x: 632, y: 339, r: 8 },
-    { x: 640, y: 190, r: 6 },
+    { ...NAVIGATION_ROUTE_CURVES[0].start, r: 7 },
+    ...NAVIGATION_ROUTE_CURVES.map((curve, index) => ({
+      ...curve.end,
+      r: index === NAVIGATION_ROUTE_CURVES.length - 1 ? 9 : 8,
+    })),
   ];
   for (let i = 0; i < waypoints.length; i += 1) {
     const point = waypoints[i];
     const pulse = 0.78 + 0.22 * Math.sin(gameState.time * 2 + i);
     ctx.beginPath();
     ctx.arc(point.x, point.y, point.r * pulse, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(166, 250, 255, 0.85)';
-    ctx.shadowColor = '#52eaff';
-    ctx.shadowBlur = 18;
+    ctx.fillStyle = routeActive ? 'rgba(166, 250, 255, 0.92)' : 'rgba(140, 159, 190, 0.46)';
+    ctx.shadowColor = routeActive ? '#52eaff' : '#718db8';
+    ctx.shadowBlur = routeActive ? 18 : 5;
     ctx.fill();
   }
   ctx.restore();
@@ -1537,6 +1651,38 @@ function renderSextantArray() {
   }
 }
 
+function drawDestinationMarker() {
+  const active = isNavigationRouteActive();
+  const color = active ? '#70f5ff' : '#7d91b8';
+  const pulse = 0.82 + 0.18 * Math.sin(gameState.time * 3.5);
+
+  ctx.save();
+  ctx.translate(NAVIGATION_DESTINATION.x, NAVIGATION_DESTINATION.y);
+  ctx.globalAlpha = active ? 0.95 : 0.58;
+  ctx.strokeStyle = color;
+  ctx.shadowColor = color;
+  ctx.shadowBlur = active ? 20 : 6;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.arc(0, 0, 18 * pulse, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(0, -10);
+  ctx.lineTo(8, 0);
+  ctx.lineTo(0, 10);
+  ctx.lineTo(-8, 0);
+  ctx.closePath();
+  ctx.fillStyle = active ? 'rgba(112, 245, 255, 0.78)' : 'rgba(125, 145, 184, 0.45)';
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = active ? '#c9ffff' : '#a5b2cc';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '600 11px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText('DESTINATION', 0, 30);
+  ctx.restore();
+}
+
 /**
  * Draws lightweight navigation controls without obscuring the cavern.
  */
@@ -1545,18 +1691,27 @@ function renderNavigationHud() {
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = 'rgba(11, 17, 36, 0.76)';
-  ctx.fillRect(32, 32, 390, 76);
+  ctx.fillRect(32, 32, 430, 88);
 
   ctx.fillStyle = '#a8f3ff';
   ctx.font = '600 13px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
   ctx.fillText(`${gameState.level.name.toUpperCase()}  •  LEVEL ${gameState.level.index}`, 50, 54);
 
   ctx.fillStyle = 'rgba(230, 238, 255, 0.82)';
-  ctx.font = '400 14px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.fillText('SELECT MIRROR  |  A / D OR ← / → TO ROTATE', 50, 82);
+  ctx.font = '400 12px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText('CLICK MIRROR  |  A / D OR ← / → ROTATE', 50, 80);
+  ctx.fillStyle = isNavigationRouteActive() ? '#9bffe5' : 'rgba(170, 185, 215, 0.78)';
+  ctx.fillText(
+    isNavigationRouteActive()
+      ? 'W / ↑ FORWARD  |  S / ↓ REVERSE  |  CLICK LANE'
+      : 'ALIGN BOTH MIRRORS TO OPEN THE SAFE LANE',
+    50,
+    102
+  );
   ctx.restore();
 
   renderSextantArray();
+  drawDestinationMarker();
   drawCanvasButton(BUTTONS.backToMenu, false);
 }
 
@@ -1697,8 +1852,8 @@ function render() {
       break;
     case GAME_STATUS.LEVEL_COMPLETE:
       renderPlaceholderStateScreen(
-        'FACETS ALIGNED',
-        'Both quartz horizon mirrors are calibrated.'
+        'DESTINATION REACHED',
+        'The safe lane carried your ship through the crystal cavern.'
       );
       break;
     case GAME_STATUS.WIN:
