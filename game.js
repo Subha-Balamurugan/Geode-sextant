@@ -46,6 +46,7 @@ const GAME_CONFIG = {
     maxHealth: 4,
     collisionCooldown: 0,
     collisionTime: 0,
+    collisionHazardIds: [],
     targetX: null,
     targetY: null,
     routeDistance: 0,
@@ -748,18 +749,24 @@ function checkHazardCollision() {
   const player = gameState.player;
   if (
     gameState.status !== GAME_STATUS.PLAYING ||
-    !player.active ||
-    player.collisionCooldown > 0
+    !player.active
   ) {
     return false;
   }
 
-  const hazard = gameState.level.shoals.concat(gameState.level.crystalShards).find(
+  const hazards = gameState.level.shoals.concat(gameState.level.crystalShards);
+  const overlappingHazards = hazards.filter(
     (item) =>
       Math.hypot(player.x - item.x, player.y - item.y) <=
       player.collisionRadius + item.collisionRadius
   );
-  if (!hazard) {
+  const previousHazardIds = player.collisionHazardIds;
+  player.collisionHazardIds = overlappingHazards.map((hazard) => hazard.id);
+
+  const hasNewCollision = overlappingHazards.some(
+    (hazard) => !previousHazardIds.includes(hazard.id)
+  );
+  if (!hasNewCollision || player.collisionCooldown > 0) {
     return false;
   }
 
