@@ -65,6 +65,7 @@ const GAME_CONFIG = {
     shoalTime: 0,
     crystalShards: [],
     crystalShardTime: 0,
+    empTime: 0,
   },
 
   // Initial game lifecycle status
@@ -223,6 +224,9 @@ const MIRROR_MAX_ANGLE = 180;
 const MIRROR_ALIGNMENT_TOLERANCE = 2;
 const NAVIGATION_ROUTE_SAFE_RADIUS = 36;
 const NAVIGATION_ROUTE_SPEED = 150;
+const EMP_PULSE_INTERVAL = 24;
+const EMP_WARNING_DURATION = 5;
+const EMP_ACTIVE_DURATION = 1.8;
 const NAVIGATION_ROUTE_CURVES = [
   {
     start: { x: 640, y: 620 },
@@ -524,6 +528,7 @@ function loadLevel(levelIndex) {
       ...getPatternPosition(shard, 0),
     })),
     crystalShardTime: 0,
+    empTime: 0,
     mirrors: definition.mirrors.map((mirror) => ({
       ...mirror,
       aligned: false,
@@ -535,6 +540,37 @@ function loadLevel(levelIndex) {
 
 function getNextLevelDefinition() {
   return LEVEL_DEFINITIONS.find((level) => level.index === gameState.level.index + 1) || null;
+}
+
+function getEmpPulseState() {
+  if (gameState.level.index !== 2) {
+    return { phase: 'inactive', timeRemaining: 0, elapsed: 0 };
+  }
+
+  const cycleTime = gameState.level.empTime % EMP_PULSE_INTERVAL;
+  if (cycleTime < EMP_WARNING_DURATION) {
+    return {
+      phase: 'warning',
+      timeRemaining: EMP_WARNING_DURATION - cycleTime,
+      elapsed: 0,
+    };
+  }
+  if (cycleTime < EMP_WARNING_DURATION + EMP_ACTIVE_DURATION) {
+    return {
+      phase: 'active',
+      timeRemaining: EMP_WARNING_DURATION + EMP_ACTIVE_DURATION - cycleTime,
+      elapsed: cycleTime - EMP_WARNING_DURATION,
+    };
+  }
+  return {
+    phase: 'idle',
+    timeRemaining: EMP_PULSE_INTERVAL + EMP_WARNING_DURATION - cycleTime,
+    elapsed: 0,
+  };
+}
+
+function isEmpSwitchLocked() {
+  return getEmpPulseState().phase === 'active';
 }
 
 function startLevel(levelIndex) {
@@ -745,6 +781,12 @@ function updateCrystalShards(dt) {
   }
 }
 
+function updateEmpPulse(dt) {
+  if (gameState.level.index === 2) {
+    gameState.level.empTime += dt;
+  }
+}
+
 function checkHazardCollision() {
   const player = gameState.player;
   if (
@@ -788,6 +830,10 @@ function checkHazardCollision() {
 }
 
 function rotateSelectedMirror(direction) {
+  if (isEmpSwitchLocked()) {
+    return;
+  }
+
   const mirror = gameState.level.mirrors.find(
     (item) => item.id === gameState.level.selectedMirrorId
   );
@@ -1224,6 +1270,7 @@ function update(dt) {
   if (gameState.status === GAME_STATUS.PLAYING) {
     updateShoals(dt);
     updateCrystalShards(dt);
+    updateEmpPulse(dt);
     updatePlayer(dt);
   }
 
@@ -1674,6 +1721,9 @@ function renderStageFrame() {
 function drawCanvasButton(btn, isPrimary) {
   const isHovered = pointer.hoveredButtonId === btn.id;
   const isPressed = isHovered && pointer.isDown;
+  const isMirrorRotationButton =
+    btn.id === 'rotateMirrorLeft' || btn.id === 'rotateMirrorRight';
+  const isDisabled = isMirrorRotationButton && isEmpSwitchLocked();
   const offsetY = isPressed ? 2 : 0;
   const x = btn.x;
   const y = btn.y + offsetY;
@@ -1681,6 +1731,9 @@ function drawCanvasButton(btn, isPrimary) {
   const r = 10;
 
   ctx.save();
+  if (isDisabled) {
+    ctx.globalAlpha = 0.62;
+  }
 
   // Glow on hover for the primary Play button
   if (isHovered && isPrimary) {
@@ -1702,7 +1755,10 @@ function drawCanvasButton(btn, isPrimary) {
   ctx.closePath();
 
   const fillGrad = ctx.createLinearGradient(x, y, x, y + height);
-  if (isPrimary) {
+  if (isDisabled) {
+    fillGrad.addColorStop(0, 'rgba(42, 61, 79, 0.82)');
+    fillGrad.addColorStop(1, 'rgba(23, 34, 51, 0.92)');
+  } else if (isPrimary) {
     if (isHovered) {
       fillGrad.addColorStop(0, '#f3d48c');
       fillGrad.addColorStop(1, '#c89643');
@@ -1722,16 +1778,18 @@ function drawCanvasButton(btn, isPrimary) {
   ctx.fill();
 
   ctx.shadowBlur = 0;
-  ctx.strokeStyle = isPrimary
-    ? (isHovered ? '#fff2c8' : 'rgba(255, 232, 172, 0.72)')
-    : (isHovered ? 'rgba(232, 198, 122, 0.78)' : 'rgba(219, 178, 98, 0.35)');
+  ctx.strokeStyle = isDisabled
+    ? 'rgba(135, 218, 240, 0.52)'
+    : isPrimary
+      ? (isHovered ? '#fff2c8' : 'rgba(255, 232, 172, 0.72)')
+      : (isHovered ? 'rgba(232, 198, 122, 0.78)' : 'rgba(219, 178, 98, 0.35)');
   ctx.lineWidth = isPrimary ? 2.2 : 1.8;
   ctx.stroke();
 
   // Button label
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = isPrimary ? '#18121f' : '#eef0f8';
+  ctx.fillStyle = isDisabled ? '#a9bdca' : isPrimary ? '#18121f' : '#eef0f8';
   ctx.font = isPrimary
     ? '700 22px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
     : '600 18px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
@@ -2233,6 +2291,77 @@ function renderCrystalShards() {
   }
 }
 
+function renderEmpPulseEffects() {
+  const emp = getEmpPulseState();
+  if (emp.phase === 'inactive') {
+    return;
+  }
+
+  ctx.save();
+  if (emp.phase === 'warning') {
+    const pulse = 0.5 + 0.5 * Math.sin(gameState.time * 9);
+    ctx.globalAlpha = 0.35 + pulse * 0.4;
+    ctx.strokeStyle = '#82eaff';
+    ctx.shadowColor = '#54cfff';
+    ctx.shadowBlur = 12 + pulse * 12;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([12, 10]);
+    ctx.lineDashOffset = -gameState.time * 34;
+    ctx.strokeRect(28, 28, GAME_CONFIG.width - 56, GAME_CONFIG.height - 56);
+    ctx.setLineDash([]);
+    ctx.shadowBlur = 14;
+    ctx.fillStyle = '#c5f7ff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '700 15px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText(`EMP PULSE IN ${emp.timeRemaining.toFixed(1)}s`, GAME_CONFIG.width / 2, 224);
+  } else if (emp.phase === 'active') {
+    const progress = Math.min(1, emp.elapsed / EMP_ACTIVE_DURATION);
+    const radius = Math.hypot(GAME_CONFIG.width / 2, GAME_CONFIG.height / 2) * 1.18 * progress;
+    const fade = 1 - progress * 0.72;
+    ctx.globalAlpha = fade;
+    ctx.shadowColor = '#72eaff';
+    ctx.shadowBlur = 24;
+    ctx.strokeStyle = '#a9f6ff';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(GAME_CONFIG.width / 2, GAME_CONFIG.height / 2, radius, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = 'rgba(142, 112, 255, 0.9)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(GAME_CONFIG.width / 2, GAME_CONFIG.height / 2, radius + 7, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ddffff';
+    ctx.shadowColor = '#8aeaff';
+    ctx.shadowBlur = 16;
+    ctx.lineWidth = 2;
+    for (let bolt = 0; bolt < 12; bolt += 1) {
+      const angle = (bolt / 12) * Math.PI * 2 + emp.elapsed * 0.7;
+      ctx.beginPath();
+      for (let step = 0; step < 5; step += 1) {
+        const distance = radius + step * 7;
+        const jitter = step === 0
+          ? 0
+          : Math.sin(gameState.time * 36 + bolt * 8 + step * 5) * 0.045;
+        const pointAngle = angle + jitter;
+        const x = GAME_CONFIG.width / 2 + Math.cos(pointAngle) * distance;
+        const y = GAME_CONFIG.height / 2 + Math.sin(pointAngle) * distance;
+        if (step === 0) {
+          ctx.moveTo(x, y);
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
 function drawShoalObstacle(x, y, rotation) {
   const rocks = [
     { x: -15, y: 2, radius: 16 },
@@ -2369,6 +2498,25 @@ function renderNavigationHud() {
     514,
     136
   );
+
+  if (gameState.level.index === 2) {
+    const emp = getEmpPulseState();
+    ctx.textAlign = 'left';
+    ctx.fillStyle = emp.phase === 'active'
+      ? '#ff9cb3'
+      : emp.phase === 'warning'
+        ? '#ffd27f'
+        : '#91eaff';
+    ctx.fillText('RESONANT EMP', 50, 156);
+    ctx.textAlign = 'right';
+    ctx.fillText(
+      emp.phase === 'active'
+        ? `MIRROR LOCK  ·  ${emp.timeRemaining.toFixed(1)}s`
+        : `${emp.phase === 'warning' ? 'WARNING  ·  ' : ''}PULSE IN  ·  ${emp.timeRemaining.toFixed(1)}s`,
+      514,
+      156
+    );
+  }
 
   ctx.textAlign = 'left';
   ctx.fillStyle = 'rgba(222, 231, 246, 0.78)';
@@ -2638,6 +2786,7 @@ function render() {
     case GAME_STATUS.PLAYING:
       renderMovingShoals();
       renderCrystalShards();
+      renderEmpPulseEffects();
       drawPlayerShip();
       renderNavigationHud();
       break;
