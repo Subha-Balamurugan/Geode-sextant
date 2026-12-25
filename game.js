@@ -298,6 +298,22 @@ const BUTTONS = {
     width: 420,
     height: 62,
   },
+  retryLevel: {
+    id: 'retryLevel',
+    label: 'RETRY LEVEL',
+    x: GAME_CONFIG.width / 2 - 210,
+    y: 534,
+    width: 200,
+    height: 58,
+  },
+  mainMenu: {
+    id: 'mainMenu',
+    label: 'MAIN MENU',
+    x: GAME_CONFIG.width / 2 + 10,
+    y: 534,
+    width: 200,
+    height: 58,
+  },
 };
 
 /** Pointer tracking state in virtual canvas coordinates. */
@@ -586,7 +602,11 @@ function updateShoals(dt) {
 
 function checkShoalCollision() {
   const player = gameState.player;
-  if (player.collisionCooldown > 0) {
+  if (
+    gameState.status !== GAME_STATUS.PLAYING ||
+    !player.active ||
+    player.collisionCooldown > 0
+  ) {
     return false;
   }
 
@@ -681,11 +701,11 @@ function getActiveButtons() {
       return [BUTTONS.resume, BUTTONS.restart, BUTTONS.backToMenu];
     case GAME_STATUS.LEVEL_COMPLETE:
       return getNextLevelDefinition()
-        ? [BUTTONS.continueToLevel2, BUTTONS.restart, BUTTONS.backToMenu]
-        : [BUTTONS.restart, BUTTONS.backToMenu];
+        ? [BUTTONS.continueToLevel2, BUTTONS.retryLevel, BUTTONS.mainMenu]
+        : [BUTTONS.retryLevel, BUTTONS.mainMenu];
     case GAME_STATUS.WIN:
     case GAME_STATUS.GAME_OVER:
-      return [BUTTONS.restart, BUTTONS.backToMenu];
+      return [BUTTONS.retryLevel, BUTTONS.mainMenu];
     default:
       return [];
   }
@@ -770,6 +790,13 @@ function setGameState(nextStatus) {
     return;
   }
 
+  if (
+    (nextStatus === GAME_STATUS.LEVEL_COMPLETE || nextStatus === GAME_STATUS.GAME_OVER) &&
+    gameState.status !== GAME_STATUS.PLAYING
+  ) {
+    return;
+  }
+
   if (nextStatus === GAME_STATUS.PLAYING && gameState.status === GAME_STATUS.PAUSED) {
     gameState.player.active = true;
   } else if (nextStatus === GAME_STATUS.PLAYING) {
@@ -800,6 +827,11 @@ function setGameState(nextStatus) {
 /**
  * Handles activation of a canvas UI button.
  */
+function retryCurrentLevel() {
+  setGameState(GAME_STATUS.MENU);
+  setGameState(GAME_STATUS.PLAYING);
+}
+
 function handleButtonClick(buttonId) {
   if (buttonId === 'play') {
     setGameState(GAME_STATUS.PLAYING);
@@ -807,10 +839,9 @@ function handleButtonClick(buttonId) {
     setGameState(GAME_STATUS.PAUSED);
   } else if (buttonId === 'resume') {
     setGameState(GAME_STATUS.PLAYING);
-  } else if (buttonId === 'restart') {
-    setGameState(GAME_STATUS.MENU);
-    setGameState(GAME_STATUS.PLAYING);
-  } else if (buttonId === 'backToMenu') {
+  } else if (buttonId === 'restart' || buttonId === 'retryLevel') {
+    retryCurrentLevel();
+  } else if (buttonId === 'backToMenu' || buttonId === 'mainMenu') {
     setGameState(GAME_STATUS.MENU);
   } else if (buttonId === 'continueToLevel2') {
     const nextLevel = getNextLevelDefinition();
@@ -2196,14 +2227,14 @@ function renderLevelCompleteScreen() {
   );
   ctx.fillStyle = 'rgba(182, 178, 210, 0.62)';
   ctx.font = '400 14px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.fillText('Restart this level or return to the menu at any time.', cx, 548);
+  ctx.fillText('Your next expedition is ready when you are.', cx, 620);
   ctx.restore();
 
-  drawCanvasButton(BUTTONS.restart, false);
-  drawCanvasButton(BUTTONS.backToMenu, false);
   if (nextLevel) {
     drawCanvasButton(BUTTONS.continueToLevel2, true);
   }
+  drawCanvasButton(BUTTONS.retryLevel, false);
+  drawCanvasButton(BUTTONS.mainMenu, false);
 }
 
 function renderPlaceholderStateScreen(heading, subtitle) {
@@ -2230,12 +2261,57 @@ function renderPlaceholderStateScreen(heading, subtitle) {
 
   ctx.fillStyle = 'rgba(182, 178, 210, 0.58)';
   ctx.font = '400 14px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.fillText('Press Esc or click MENU to return', cx, 542);
+  ctx.fillText('Retry this level or return to the main menu.', cx, 620);
 
   ctx.restore();
 
-  drawCanvasButton(BUTTONS.restart, false);
-  drawCanvasButton(BUTTONS.backToMenu, false);
+  drawCanvasButton(BUTTONS.retryLevel, false);
+  drawCanvasButton(BUTTONS.mainMenu, false);
+}
+
+function renderGameOverScreen() {
+  const cx = GAME_CONFIG.width / 2;
+  const cy = GAME_CONFIG.height / 2;
+
+  drawSextantEmblem(cx, cy - 16, 230, gameState.time);
+
+  ctx.save();
+  const lossGlow = ctx.createRadialGradient(cx, cy - 60, 12, cx, cy - 60, 480);
+  lossGlow.addColorStop(0, 'rgba(150, 35, 67, 0.28)');
+  lossGlow.addColorStop(0.58, 'rgba(87, 24, 53, 0.15)');
+  lossGlow.addColorStop(1, 'rgba(18, 10, 25, 0)');
+  ctx.fillStyle = lossGlow;
+  ctx.fillRect(0, 0, GAME_CONFIG.width, GAME_CONFIG.height);
+
+  ctx.strokeStyle = 'rgba(255, 111, 133, 0.58)';
+  ctx.shadowColor = '#ff536d';
+  ctx.shadowBlur = 20;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(cx, cy - 16, 176 + Math.sin(gameState.time * 2.5) * 5, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffc0c9';
+  ctx.font = '600 14px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText('HULL INTEGRITY DEPLETED', cx, 248);
+  ctx.fillStyle = '#fff0ed';
+  ctx.shadowColor = '#ff526e';
+  ctx.shadowBlur = 24;
+  ctx.font = '700 64px Georgia, "Times New Roman", serif';
+  ctx.fillText('GAME OVER', cx, 318);
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = '#d9ced9';
+  ctx.font = '400 19px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText('The moving shoals overwhelmed your ship.', cx, 380);
+  ctx.fillStyle = '#ff9ead';
+  ctx.font = '600 14px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText(`HULL  0 / ${gameState.player.maxHealth}`, cx, 414);
+  ctx.restore();
+
+  drawCanvasButton(BUTTONS.retryLevel, true);
+  drawCanvasButton(BUTTONS.mainMenu, false);
 }
 
 function renderPausedScreen() {
@@ -2309,10 +2385,7 @@ function render() {
       );
       break;
     case GAME_STATUS.GAME_OVER:
-      renderPlaceholderStateScreen(
-        'SHIP DISABLED',
-        'The moving shoals overwhelmed your hull.'
-      );
+      renderGameOverScreen();
       break;
     default:
       renderMenuScreen();
