@@ -2,7 +2,7 @@
 
 /* ==========================================================================
    G0680: Geode Sextant - Main Canvas Screen, State System & Game Loop
-   Note: EMP hazards are not implemented yet.
+   Note: EMP pulses and resonant crystal shards are not implemented.
    ========================================================================== */
 
 /**
@@ -116,6 +116,17 @@ const LEVEL_DEFINITIONS = [
         collisionRadius: 23,
       },
     ],
+  },
+  {
+    index: 2,
+    name: 'Echo Cavern',
+    lightSource: { x: 640, y: 122 },
+    receiver: { x: 548.2, y: 170, radius: 28 },
+    mirrors: [
+      { id: 'north', label: 'NORTH FACET', x: 420, y: 350, rotation: 20, target: 67 },
+      { id: 'south', label: 'SOUTH FACET', x: 860, y: 350, rotation: 150, target: 105 },
+    ],
+    shoals: [],
   },
 ];
 
@@ -279,6 +290,14 @@ const BUTTONS = {
     width: 140,
     height: 48,
   },
+  continueToLevel2: {
+    id: 'continueToLevel2',
+    label: 'CONTINUE TO LEVEL 2',
+    x: GAME_CONFIG.width / 2 - 210,
+    y: 454,
+    width: 420,
+    height: 62,
+  },
 };
 
 /** Pointer tracking state in virtual canvas coordinates. */
@@ -360,6 +379,25 @@ function loadLevel(levelIndex) {
     selectedMirrorId: definition.mirrors[0] ? definition.mirrors[0].id : null,
   };
   return true;
+}
+
+function getNextLevelDefinition() {
+  return LEVEL_DEFINITIONS.find((level) => level.index === gameState.level.index + 1) || null;
+}
+
+function startLevel(levelIndex) {
+  const definition = LEVEL_DEFINITIONS.find((level) => level.index === levelIndex);
+  if (!definition) {
+    console.error(`Cannot start missing sextant level ${levelIndex}.`);
+    return false;
+  }
+
+  if (gameState.status !== GAME_STATUS.MENU) {
+    setGameState(GAME_STATUS.MENU);
+  }
+  gameState.level.index = definition.index;
+  setGameState(GAME_STATUS.PLAYING);
+  return gameState.status === GAME_STATUS.PLAYING;
 }
 
 function normalizeDegrees(degrees) {
@@ -642,6 +680,9 @@ function getActiveButtons() {
     case GAME_STATUS.PAUSED:
       return [BUTTONS.resume, BUTTONS.restart, BUTTONS.backToMenu];
     case GAME_STATUS.LEVEL_COMPLETE:
+      return getNextLevelDefinition()
+        ? [BUTTONS.continueToLevel2, BUTTONS.restart, BUTTONS.backToMenu]
+        : [BUTTONS.restart, BUTTONS.backToMenu];
     case GAME_STATUS.WIN:
     case GAME_STATUS.GAME_OVER:
       return [BUTTONS.restart, BUTTONS.backToMenu];
@@ -771,6 +812,13 @@ function handleButtonClick(buttonId) {
     setGameState(GAME_STATUS.PLAYING);
   } else if (buttonId === 'backToMenu') {
     setGameState(GAME_STATUS.MENU);
+  } else if (buttonId === 'continueToLevel2') {
+    const nextLevel = getNextLevelDefinition();
+    if (nextLevel) {
+      startLevel(nextLevel.index);
+    } else {
+      console.error('Cannot continue because no next sextant level is configured.');
+    }
   } else if (buttonId === 'rotateMirrorLeft') {
     rotateSelectedMirror(-1);
   } else if (buttonId === 'rotateMirrorRight') {
@@ -2121,6 +2169,43 @@ function renderMenuScreen() {
 /**
  * Renders a shared status overlay for states without dedicated screens.
  */
+function renderLevelCompleteScreen() {
+  const cx = GAME_CONFIG.width / 2;
+  const cy = GAME_CONFIG.height / 2;
+  const nextLevel = getNextLevelDefinition();
+
+  drawSextantEmblem(cx, cy - 16, 230, gameState.time);
+
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(232, 198, 122, 0.82)';
+  ctx.font = '600 14px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText(`SECTOR ${gameState.level.index}  ·  DESTINATION REACHED`, cx, 248);
+  ctx.fillStyle = '#f5f1e6';
+  ctx.font = '700 54px Georgia, "Times New Roman", serif';
+  ctx.fillText(`LEVEL ${gameState.level.index} COMPLETE`, cx, 314);
+  ctx.fillStyle = '#c8c4dc';
+  ctx.font = '400 18px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText(
+    gameState.level.index === 1
+      ? 'Both quartz facets aligned and the safe lane led you to the destination.'
+      : 'The Echo Cavern is charted. Your sextant is ready for another expedition.',
+    cx,
+    374
+  );
+  ctx.fillStyle = 'rgba(182, 178, 210, 0.62)';
+  ctx.font = '400 14px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText('Restart this level or return to the menu at any time.', cx, 548);
+  ctx.restore();
+
+  drawCanvasButton(BUTTONS.restart, false);
+  drawCanvasButton(BUTTONS.backToMenu, false);
+  if (nextLevel) {
+    drawCanvasButton(BUTTONS.continueToLevel2, true);
+  }
+}
+
 function renderPlaceholderStateScreen(heading, subtitle) {
   const cx = GAME_CONFIG.width / 2;
   const cy = GAME_CONFIG.height / 2;
@@ -2215,10 +2300,7 @@ function render() {
       renderPausedScreen();
       break;
     case GAME_STATUS.LEVEL_COMPLETE:
-      renderPlaceholderStateScreen(
-        'DESTINATION REACHED',
-        'The safe lane carried your ship through the crystal cavern.'
-      );
+      renderLevelCompleteScreen();
       break;
     case GAME_STATUS.WIN:
       renderPlaceholderStateScreen(
