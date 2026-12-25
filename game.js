@@ -68,6 +68,8 @@ const LEVEL_DEFINITIONS = [
   {
     index: 1,
     name: 'Quartz Facet',
+    lightSource: { x: 640, y: 165.4 },
+    receiver: { x: 584.2, y: 118.4, radius: 28 },
     mirrors: [
       { id: 'north', label: 'NORTH FACET', x: 420, y: 350, rotation: 25, target: 70 },
       { id: 'south', label: 'SOUTH FACET', x: 860, y: 350, rotation: 145, target: 110 },
@@ -186,6 +188,8 @@ function loadLevel(levelIndex) {
     index: definition.index,
     name: definition.name,
     loaded: true,
+    lightSource: { ...definition.lightSource },
+    receiver: { ...definition.receiver },
     mirrors: definition.mirrors.map((mirror) => ({
       ...mirror,
       aligned: false,
@@ -208,6 +212,115 @@ function isMirrorAligned(mirror) {
   return getMirrorAlignmentError(mirror) <= MIRROR_ALIGNMENT_TOLERANCE;
 }
 
+function getRayCircleHit(origin, direction, target, radius, maxDistance) {
+  const toTargetX = target.x - origin.x;
+  const toTargetY = target.y - origin.y;
+  const projection = toTargetX * direction.x + toTargetY * direction.y;
+  if (projection < 0) {
+    return null;
+  }
+
+  const perpendicularSquared =
+    toTargetX * toTargetX + toTargetY * toTargetY - projection * projection;
+  const radiusSquared = radius * radius;
+  if (perpendicularSquared > radiusSquared) {
+    return null;
+  }
+
+  const offset = Math.sqrt(radiusSquared - perpendicularSquared);
+  let distance = projection - offset;
+  if (distance < 0) {
+    distance = projection + offset;
+  }
+  if (distance > maxDistance) {
+    return null;
+  }
+
+  return {
+    x: origin.x + direction.x * distance,
+    y: origin.y + direction.y * distance,
+  };
+}
+
+function reflectBeam(direction, mirrorAngle) {
+  const incomingAngle = Math.atan2(direction.y, direction.x);
+  const surfaceAngle = (mirrorAngle * Math.PI) / 180;
+  const reflectedAngle = 2 * surfaceAngle - incomingAngle;
+  return {
+    x: Math.cos(reflectedAngle),
+    y: Math.sin(reflectedAngle),
+  };
+}
+
+function calculateBeamPath() {
+  const mirrors = gameState.level.mirrors;
+  const source = gameState.level.lightSource;
+  const receiver = gameState.level.receiver;
+  const segments = [];
+  const reachedMirrors = [];
+  if (!source || !receiver || mirrors.length === 0) {
+    return { segments, reachedMirrors, reachedReceiver: false };
+  }
+
+  const firstMirror = mirrors[0];
+  const sourceDx = firstMirror.x - source.x;
+  const sourceDy = firstMirror.y - source.y;
+  const sourceLength = Math.hypot(sourceDx, sourceDy);
+  let direction = {
+    x: sourceDx / sourceLength,
+    y: sourceDy / sourceLength,
+  };
+  segments.push({
+    start: source,
+    end: firstMirror,
+    status: 'source',
+  });
+  reachedMirrors.push(firstMirror.id);
+
+  for (let i = 0; i < mirrors.length; i += 1) {
+    const mirror = mirrors[i];
+    direction = reflectBeam(direction, mirror.rotation);
+
+    const isLastMirror = i === mirrors.length - 1;
+    const target = isLastMirror ? receiver : mirrors[i + 1];
+    const hit = getRayCircleHit(
+      mirror,
+      direction,
+      target,
+      isLastMirror ? receiver.radius : 32,
+      720
+    );
+    const end = hit || {
+      x: mirror.x + direction.x * 720,
+      y: mirror.y + direction.y * 720,
+    };
+    segments.push({
+      start: mirror,
+      end,
+      status: hit ? 'hit' : 'miss',
+    });
+
+    if (!hit) {
+      return { segments, reachedMirrors, reachedReceiver: false };
+    }
+    if (isLastMirror) {
+      return { segments, reachedMirrors, reachedReceiver: true };
+    }
+
+    reachedMirrors.push(target.id);
+  }
+
+  return { segments, reachedMirrors, reachedReceiver: false };
+}
+
+function isSextantAligned() {
+  return (
+    gameState.level.mirrors.length > 0 &&
+    gameState.level.mirrors.every(isMirrorAligned) &&
+    calculateBeamPath().reachedReceiver
+  );
+}
+
 function rotateSelectedMirror(direction) {
   const mirror = gameState.level.mirrors.find(
     (item) => item.id === gameState.level.selectedMirrorId
@@ -225,7 +338,7 @@ function rotateSelectedMirror(direction) {
   );
   mirror.aligned = isMirrorAligned(mirror);
 
-  if (gameState.level.mirrors.length > 0 && gameState.level.mirrors.every(isMirrorAligned)) {
+  if (isSextantAligned()) {
     setGameState(GAME_STATUS.LEVEL_COMPLETE);
   }
 }
@@ -1185,8 +1298,98 @@ function drawPlayerShip() {
 /**
  * Draws a quartz horizon mirror and its angle/alignment readouts.
  */
-function drawQuartzMirror(mirror) {
-  const aligned = isMirrorAligned(mirror);
+function drawBeamPath(beamPath) {
+  for (let i = 0; i < beamPath.segments.length; i += 1) {
+    const segment = beamPath.segments[i];
+    const color = segment.status === 'miss'
+      ? '#ff536d'
+      : segment.status === 'hit'
+        ? '#65ffd6'
+        : '#69eaff';
+    const alpha = segment.status === 'miss' ? 0.62 : 0.92;
+    const dx = segment.end.x - segment.start.x;
+    const dy = segment.end.y - segment.start.y;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.globalAlpha = alpha;
+    ctx.beginPath();
+    ctx.moveTo(segment.start.x, segment.start.y);
+    ctx.lineTo(segment.end.x, segment.end.y);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 13;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = segment.status === 'miss' ? 9 : 22;
+    ctx.stroke();
+
+    ctx.globalAlpha = segment.status === 'miss' ? 0.38 : 0.92;
+    ctx.beginPath();
+    ctx.moveTo(segment.start.x, segment.start.y);
+    ctx.lineTo(segment.end.x, segment.end.y);
+    ctx.strokeStyle = '#eaffff';
+    ctx.lineWidth = 2.5;
+    ctx.shadowBlur = 8;
+    ctx.stroke();
+
+    ctx.globalAlpha = segment.status === 'miss' ? 0.4 : 0.78;
+    ctx.beginPath();
+    ctx.setLineDash([12, 22]);
+    ctx.lineDashOffset = -gameState.time * 95;
+    ctx.moveTo(segment.start.x, segment.start.y);
+    ctx.lineTo(segment.end.x, segment.end.y);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 3;
+    ctx.shadowBlur = 12;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    if (segment.status !== 'miss') {
+      for (let particle = 0; particle < 3; particle += 1) {
+        const progress = (gameState.time * 0.32 + particle / 3 + i * 0.19) % 1;
+        const x = segment.start.x + dx * progress;
+        const y = segment.start.y + dy * progress;
+        ctx.globalAlpha = 0.45 + 0.45 * Math.sin(gameState.time * 8 + particle);
+        ctx.beginPath();
+        ctx.arc(x, y, particle === 0 ? 4 : 2.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#f4ffff';
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 16;
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  const source = gameState.level.lightSource;
+  const receiver = gameState.level.receiver;
+  if (!source || !receiver) {
+    return;
+  }
+
+  ctx.save();
+  ctx.globalAlpha = 0.72 + 0.18 * Math.sin(gameState.time * 5);
+  ctx.shadowColor = '#69eaff';
+  ctx.shadowBlur = 24;
+  ctx.fillStyle = '#d5fbff';
+  ctx.beginPath();
+  ctx.arc(source.x, source.y, 7, 0, Math.PI * 2);
+  ctx.fill();
+
+  const receiverColor = beamPath.reachedReceiver ? '#65ffd6' : '#ff536d';
+  ctx.globalAlpha = beamPath.reachedReceiver ? 1 : 0.62;
+  ctx.strokeStyle = receiverColor;
+  ctx.shadowColor = receiverColor;
+  ctx.shadowBlur = beamPath.reachedReceiver ? 22 : 8;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(receiver.x, receiver.y, 17, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawQuartzMirror(mirror, beamPath) {
+  const beamReachedMirror = beamPath.reachedMirrors.includes(mirror.id);
+  const aligned = isMirrorAligned(mirror) && beamReachedMirror;
   const selected = mirror.id === gameState.level.selectedMirrorId;
   const pulse = 0.82 + 0.18 * Math.sin(gameState.time * 4 + mirror.x);
   const angle = (mirror.rotation * Math.PI) / 180;
@@ -1323,8 +1526,10 @@ function drawQuartzMirror(mirror) {
 }
 
 function renderSextantArray() {
+  const beamPath = calculateBeamPath();
+  drawBeamPath(beamPath);
   for (let i = 0; i < gameState.level.mirrors.length; i += 1) {
-    drawQuartzMirror(gameState.level.mirrors[i]);
+    drawQuartzMirror(gameState.level.mirrors[i], beamPath);
   }
   const controls = getMirrorRotationButtons();
   for (let i = 0; i < controls.length; i += 1) {
