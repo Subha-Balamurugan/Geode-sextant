@@ -66,6 +66,9 @@ const GAME_CONFIG = {
     crystalShards: [],
     crystalShardTime: 0,
     empTime: 0,
+    lastUsedMirrorId: null,
+    empLockedMirrorId: null,
+    empLockTimeRemaining: 0,
   },
 
   // Initial game lifecycle status
@@ -227,6 +230,7 @@ const NAVIGATION_ROUTE_SPEED = 150;
 const EMP_PULSE_INTERVAL = 24;
 const EMP_WARNING_DURATION = 5;
 const EMP_ACTIVE_DURATION = 1.8;
+const EMP_SWITCH_LOCK_DURATION = 3.5;
 const NAVIGATION_ROUTE_CURVES = [
   {
     start: { x: 640, y: 620 },
@@ -529,6 +533,9 @@ function loadLevel(levelIndex) {
     })),
     crystalShardTime: 0,
     empTime: 0,
+    lastUsedMirrorId: definition.mirrors[0] ? definition.mirrors[0].id : null,
+    empLockedMirrorId: null,
+    empLockTimeRemaining: 0,
     mirrors: definition.mirrors.map((mirror) => ({
       ...mirror,
       aligned: false,
@@ -569,8 +576,16 @@ function getEmpPulseState() {
   };
 }
 
-function isEmpSwitchLocked() {
-  return getEmpPulseState().phase === 'active';
+function isEmpSwitchLocked(mirrorId) {
+  return (
+    mirrorId !== null &&
+    mirrorId === gameState.level.empLockedMirrorId &&
+    gameState.level.empLockTimeRemaining > 0
+  );
+}
+
+function getEmpSwitchLockTime(mirrorId) {
+  return isEmpSwitchLocked(mirrorId) ? gameState.level.empLockTimeRemaining : 0;
 }
 
 function startLevel(levelIndex) {
@@ -782,8 +797,31 @@ function updateCrystalShards(dt) {
 }
 
 function updateEmpPulse(dt) {
-  if (gameState.level.index === 2) {
-    gameState.level.empTime += dt;
+  if (gameState.level.index !== 2) {
+    return;
+  }
+
+  const wasActive = getEmpPulseState().phase === 'active';
+  gameState.level.empTime += dt;
+  const isActive = getEmpPulseState().phase === 'active';
+  let lockStarted = false;
+  if (!wasActive && isActive) {
+    gameState.level.empLockedMirrorId =
+      gameState.level.lastUsedMirrorId || gameState.level.selectedMirrorId;
+    gameState.level.empLockTimeRemaining = gameState.level.empLockedMirrorId
+      ? EMP_SWITCH_LOCK_DURATION
+      : 0;
+    lockStarted = gameState.level.empLockTimeRemaining > 0;
+  }
+
+  if (!lockStarted && gameState.level.empLockTimeRemaining > 0) {
+    gameState.level.empLockTimeRemaining = Math.max(
+      0,
+      gameState.level.empLockTimeRemaining - dt
+    );
+    if (gameState.level.empLockTimeRemaining === 0) {
+      gameState.level.empLockedMirrorId = null;
+    }
   }
 }
 
@@ -830,17 +868,14 @@ function checkHazardCollision() {
 }
 
 function rotateSelectedMirror(direction) {
-  if (isEmpSwitchLocked()) {
-    return;
-  }
-
   const mirror = gameState.level.mirrors.find(
     (item) => item.id === gameState.level.selectedMirrorId
   );
-  if (!mirror) {
+  if (!mirror || isEmpSwitchLocked(mirror.id)) {
     return;
   }
 
+  gameState.level.lastUsedMirrorId = mirror.id;
   mirror.rotation = Math.max(
     MIRROR_MIN_ANGLE,
     Math.min(
@@ -862,6 +897,7 @@ function getMirrorRotationButtons() {
   return [
     {
       id: 'rotateMirrorLeft',
+      mirrorId: mirror.id,
       label: '- 5°',
       x: mirror.x - 52,
       y: mirror.y + 130,
@@ -870,6 +906,7 @@ function getMirrorRotationButtons() {
     },
     {
       id: 'rotateMirrorRight',
+      mirrorId: mirror.id,
       label: '+ 5°',
       x: mirror.x + 4,
       y: mirror.y + 130,
@@ -1088,6 +1125,7 @@ function handlePointerUp(event) {
     const selectedMirror = getMirrorAtPoint(pt.x, pt.y);
     if (selectedMirror) {
       gameState.level.selectedMirrorId = selectedMirror.id;
+      gameState.level.lastUsedMirrorId = selectedMirror.id;
       updateHoverState();
       return;
     }
@@ -1723,7 +1761,7 @@ function drawCanvasButton(btn, isPrimary) {
   const isPressed = isHovered && pointer.isDown;
   const isMirrorRotationButton =
     btn.id === 'rotateMirrorLeft' || btn.id === 'rotateMirrorRight';
-  const isDisabled = isMirrorRotationButton && isEmpSwitchLocked();
+  const isDisabled = isMirrorRotationButton && isEmpSwitchLocked(btn.mirrorId);
   const offsetY = isPressed ? 2 : 0;
   const x = btn.x;
   const y = btn.y + offsetY;
@@ -2119,6 +2157,35 @@ function drawQuartzMirror(mirror, beamPath) {
   ctx.fill();
   ctx.stroke();
 
+  const lockTimeRemaining = getEmpSwitchLockTime(mirror.id);
+  if (lockTimeRemaining > 0) {
+    const lockPulse = 0.65 + 0.35 * Math.sin(gameState.time * 12);
+    ctx.save();
+    ctx.globalAlpha = lockPulse;
+    ctx.strokeStyle = '#ff88b4';
+    ctx.shadowColor = '#ff4f9a';
+    ctx.shadowBlur = 18;
+    ctx.lineWidth = 4;
+    ctx.setLineDash([8, 5]);
+    ctx.lineDashOffset = -gameState.time * 36;
+    ctx.beginPath();
+    ctx.arc(0, 0, 76, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = 'rgba(20, 18, 42, 0.94)';
+    ctx.fillRect(-66, -124, 132, 20);
+    ctx.strokeStyle = 'rgba(255, 136, 180, 0.9)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(-66, -124, 132, 20);
+    ctx.fillStyle = '#ffd3e3';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '700 10px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText(`EMP LOCK · ${lockTimeRemaining.toFixed(1)}s`, 0, -114);
+    ctx.restore();
+  }
+
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = selected ? '#f7f4e9' : 'rgba(221, 229, 255, 0.86)';
@@ -2501,8 +2568,12 @@ function renderNavigationHud() {
 
   if (gameState.level.index === 2) {
     const emp = getEmpPulseState();
+    const lockedMirror = gameState.level.mirrors.find(
+      (mirror) => mirror.id === gameState.level.empLockedMirrorId
+    );
+    const hasLockedMirror = gameState.level.empLockTimeRemaining > 0 && lockedMirror;
     ctx.textAlign = 'left';
-    ctx.fillStyle = emp.phase === 'active'
+    ctx.fillStyle = hasLockedMirror
       ? '#ff9cb3'
       : emp.phase === 'warning'
         ? '#ffd27f'
@@ -2510,8 +2581,8 @@ function renderNavigationHud() {
     ctx.fillText('RESONANT EMP', 50, 156);
     ctx.textAlign = 'right';
     ctx.fillText(
-      emp.phase === 'active'
-        ? `MIRROR LOCK  ·  ${emp.timeRemaining.toFixed(1)}s`
+      hasLockedMirror
+        ? `LOCKED: ${lockedMirror.label}  ·  ${gameState.level.empLockTimeRemaining.toFixed(1)}s`
         : `${emp.phase === 'warning' ? 'WARNING  ·  ' : ''}PULSE IN  ·  ${emp.timeRemaining.toFixed(1)}s`,
       514,
       156
