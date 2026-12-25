@@ -2,7 +2,6 @@
 
 /* ==========================================================================
    G0680: Geode Sextant - Main Canvas Screen, State System & Game Loop
-   Note: EMP pulses and resonant crystal shards are not implemented.
    ========================================================================== */
 
 /**
@@ -63,6 +62,8 @@ const GAME_CONFIG = {
     selectedMirrorId: null,
     shoals: [],
     shoalTime: 0,
+    crystalShards: [],
+    crystalShardTime: 0,
   },
 
   // Initial game lifecycle status
@@ -180,6 +181,38 @@ const LEVEL_DEFINITIONS = [
         collisionRadius: 22,
       },
     ],
+    crystalShards: [
+      {
+        id: 'resonance-crossing',
+        pattern: 'horizontal',
+        x: 750,
+        y: 500,
+        amplitude: 46,
+        period: 4.1,
+        phase: -0.5,
+        collisionRadius: 17,
+      },
+      {
+        id: 'resonance-riser',
+        pattern: 'vertical',
+        x: 650,
+        y: 350,
+        amplitude: 38,
+        period: 5.3,
+        phase: 0.8,
+        collisionRadius: 17,
+      },
+      {
+        id: 'resonance-crown',
+        pattern: 'horizontal',
+        x: 780,
+        y: 245,
+        amplitude: 42,
+        period: 4.7,
+        phase: 2.1,
+        collisionRadius: 17,
+      },
+    ],
   },
 ];
 
@@ -294,25 +327,25 @@ function createNavigationRoute(curves = NAVIGATION_ROUTE_CURVES) {
   return { points, length: distance };
 }
 
-function getShoalPosition(shoal, time) {
-  const phase = (2 * Math.PI * time) / shoal.period + shoal.phase;
-  const originX = shoal.originX === undefined ? shoal.x : shoal.originX;
-  const originY = shoal.originY === undefined ? shoal.y : shoal.originY;
-  if (shoal.pattern === 'horizontal') {
+function getPatternPosition(hazard, time) {
+  const phase = (2 * Math.PI * time) / hazard.period + hazard.phase;
+  const originX = hazard.originX === undefined ? hazard.x : hazard.originX;
+  const originY = hazard.originY === undefined ? hazard.y : hazard.originY;
+  if (hazard.pattern === 'horizontal') {
     return {
-      x: originX + Math.cos(phase) * shoal.amplitude,
+      x: originX + Math.cos(phase) * hazard.amplitude,
       y: originY,
     };
   }
-  if (shoal.pattern === 'vertical') {
+  if (hazard.pattern === 'vertical') {
     return {
       x: originX,
-      y: originY + Math.cos(phase) * shoal.amplitude,
+      y: originY + Math.cos(phase) * hazard.amplitude,
     };
   }
   return {
-    x: originX + Math.cos(phase) * shoal.amplitudeX,
-    y: originY + Math.sin(phase) * shoal.amplitudeY,
+    x: originX + Math.cos(phase) * hazard.amplitudeX,
+    y: originY + Math.sin(phase) * hazard.amplitudeY,
   };
 }
 
@@ -480,9 +513,16 @@ function loadLevel(levelIndex) {
       ...shoal,
       originX: shoal.x,
       originY: shoal.y,
-      ...getShoalPosition(shoal, 0),
+      ...getPatternPosition(shoal, 0),
     })),
     shoalTime: 0,
+    crystalShards: (definition.crystalShards || []).map((shard) => ({
+      ...shard,
+      originX: shard.x,
+      originY: shard.y,
+      ...getPatternPosition(shard, 0),
+    })),
+    crystalShardTime: 0,
     mirrors: definition.mirrors.map((mirror) => ({
       ...mirror,
       aligned: false,
@@ -692,11 +732,19 @@ function updateShoals(dt) {
   gameState.level.shoalTime += dt;
   for (let i = 0; i < gameState.level.shoals.length; i += 1) {
     const shoal = gameState.level.shoals[i];
-    Object.assign(shoal, getShoalPosition(shoal, gameState.level.shoalTime));
+    Object.assign(shoal, getPatternPosition(shoal, gameState.level.shoalTime));
   }
 }
 
-function checkShoalCollision() {
+function updateCrystalShards(dt) {
+  gameState.level.crystalShardTime += dt;
+  for (let i = 0; i < gameState.level.crystalShards.length; i += 1) {
+    const shard = gameState.level.crystalShards[i];
+    Object.assign(shard, getPatternPosition(shard, gameState.level.crystalShardTime));
+  }
+}
+
+function checkHazardCollision() {
   const player = gameState.player;
   if (
     gameState.status !== GAME_STATUS.PLAYING ||
@@ -706,12 +754,12 @@ function checkShoalCollision() {
     return false;
   }
 
-  const shoal = gameState.level.shoals.find(
+  const hazard = gameState.level.shoals.concat(gameState.level.crystalShards).find(
     (item) =>
       Math.hypot(player.x - item.x, player.y - item.y) <=
       player.collisionRadius + item.collisionRadius
   );
-  if (!shoal) {
+  if (!hazard) {
     return false;
   }
 
@@ -1151,7 +1199,7 @@ function updatePlayer(dt) {
     player.angle += angleDelta * (1 - Math.exp(-12 * dt));
   }
 
-  if (checkShoalCollision()) {
+  if (checkHazardCollision()) {
     return;
   }
 
@@ -1168,6 +1216,7 @@ function update(dt) {
   gameState.stateTime += dt;
   if (gameState.status === GAME_STATUS.PLAYING) {
     updateShoals(dt);
+    updateCrystalShards(dt);
     updatePlayer(dt);
   }
 
@@ -2097,6 +2146,86 @@ function renderMovingShoals() {
   }
 }
 
+function renderCrystalShards() {
+  const shards = gameState.level.crystalShards;
+  const player = gameState.player;
+  for (let i = 0; i < shards.length; i += 1) {
+    const shard = shards[i];
+    const pulse = 0.72 + 0.28 * Math.sin(gameState.time * 4.2 + i * 2.1);
+    const distanceToPlayer = Math.hypot(player.x - shard.x, player.y - shard.y);
+    const warningRange = player.collisionRadius + shard.collisionRadius + 78;
+    const warning = player.active && distanceToPlayer < warningRange;
+    const warningStrength = warning
+      ? 1 - distanceToPlayer / warningRange
+      : 0;
+    const rotation = Math.sin(gameState.time * 0.8 + i * 1.7) * 0.18;
+
+    ctx.save();
+    ctx.translate(shard.x, shard.y);
+    ctx.rotate(rotation);
+
+    const aura = ctx.createRadialGradient(0, 0, 2, 0, 0, 43 + pulse * 8);
+    aura.addColorStop(0, `rgba(116, 235, 255, ${0.22 + pulse * 0.12})`);
+    aura.addColorStop(0.48, `rgba(153, 100, 255, ${0.13 + pulse * 0.08})`);
+    aura.addColorStop(1, 'rgba(130, 92, 255, 0)');
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(0, 0, 51 + pulse * 8, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (warning) {
+      const warningAlpha = 0.25 + warningStrength * (0.48 + pulse * 0.2);
+      ctx.strokeStyle = `rgba(255, 112, 183, ${warningAlpha})`;
+      ctx.lineWidth = 2 + warningStrength * 2;
+      ctx.shadowColor = '#ff63c7';
+      ctx.shadowBlur = 14 + warningStrength * 17;
+      ctx.beginPath();
+      ctx.arc(0, 0, 28 + pulse * 5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.shadowColor = '#77edff';
+    ctx.shadowBlur = 18 + pulse * 14 + warningStrength * 10;
+    ctx.beginPath();
+    ctx.moveTo(0, -27);
+    ctx.lineTo(14, -7);
+    ctx.lineTo(10, 21);
+    ctx.lineTo(0, 27);
+    ctx.lineTo(-10, 21);
+    ctx.lineTo(-14, -7);
+    ctx.closePath();
+    const crystal = ctx.createLinearGradient(-14, -20, 14, 20);
+    crystal.addColorStop(0, '#e2ffff');
+    crystal.addColorStop(0.22, '#78efff');
+    crystal.addColorStop(0.58, '#a783ff');
+    crystal.addColorStop(1, '#412b9a');
+    ctx.fillStyle = crystal;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(224, 255, 255, 0.95)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = `rgba(239, 255, 255, ${0.48 + pulse * 0.32})`;
+    ctx.beginPath();
+    ctx.moveTo(0, -22);
+    ctx.lineTo(8, -6);
+    ctx.lineTo(0, 3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(215, 188, 255, 0.78)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, 3);
+    ctx.lineTo(0, 23);
+    ctx.moveTo(-9, -4);
+    ctx.lineTo(0, 3);
+    ctx.lineTo(9, -4);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
 function drawShoalObstacle(x, y, rotation) {
   const rocks = [
     { x: -15, y: 2, radius: 16 },
@@ -2436,7 +2565,7 @@ function renderGameOverScreen() {
   ctx.shadowBlur = 0;
   ctx.fillStyle = '#d9ced9';
   ctx.font = '400 19px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.fillText('The moving shoals overwhelmed your ship.', cx, 380);
+  ctx.fillText('The cavern hazards overwhelmed your ship.', cx, 380);
   ctx.fillStyle = '#ff9ead';
   ctx.font = '600 14px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
   ctx.fillText(`HULL  0 / ${gameState.player.maxHealth}`, cx, 414);
@@ -2501,6 +2630,7 @@ function render() {
       break;
     case GAME_STATUS.PLAYING:
       renderMovingShoals();
+      renderCrystalShards();
       drawPlayerShip();
       renderNavigationHud();
       break;
