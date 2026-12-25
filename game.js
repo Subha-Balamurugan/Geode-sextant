@@ -70,8 +70,8 @@ const GAME_CONFIG = {
 };
 
 /**
- * Level-specific sextant layout. Mirror behavior and rendering are shared
- * across levels; add another entry here to reuse the same two-node system.
+ * Level-specific sextant layouts. Mirror behavior and rendering are shared
+ * across levels, while each level can configure its own number of nodes.
  */
 const LEVEL_DEFINITIONS = [
   {
@@ -120,13 +120,66 @@ const LEVEL_DEFINITIONS = [
   {
     index: 2,
     name: 'Echo Cavern',
-    lightSource: { x: 640, y: 122 },
-    receiver: { x: 548.2, y: 170, radius: 28 },
+    lightSource: { x: 640, y: 90 },
+    receiver: { x: 900, y: 520, radius: 28 },
     mirrors: [
-      { id: 'north', label: 'NORTH FACET', x: 420, y: 350, rotation: 20, target: 67 },
-      { id: 'south', label: 'SOUTH FACET', x: 860, y: 350, rotation: 150, target: 105 },
+      { id: 'west', label: 'WEST FACET', x: 360, y: 440, rotation: 25, target: 59 },
+      { id: 'east', label: 'EAST FACET', x: 920, y: 330, rotation: 150, target: 93 },
+      { id: 'crown', label: 'CROWN FACET', x: 540, y: 210, rotation: 65, target: 119 },
     ],
-    shoals: [],
+    shoals: [
+      {
+        id: 'needle-current',
+        pattern: 'horizontal',
+        x: 670,
+        y: 565,
+        amplitude: 56,
+        period: 4.8,
+        phase: -0.8,
+        collisionRadius: 23,
+      },
+      {
+        id: 'deep-drift',
+        pattern: 'vertical',
+        x: 790,
+        y: 470,
+        amplitude: 46,
+        period: 5.2,
+        phase: 1.1,
+        collisionRadius: 23,
+      },
+      {
+        id: 'echo-loop',
+        pattern: 'loop',
+        x: 690,
+        y: 380,
+        amplitudeX: 52,
+        amplitudeY: 34,
+        period: 6.3,
+        phase: 0.6,
+        collisionRadius: 24,
+      },
+      {
+        id: 'violet-sweep',
+        pattern: 'horizontal',
+        x: 620,
+        y: 290,
+        amplitude: 48,
+        period: 4.5,
+        phase: 1.7,
+        collisionRadius: 22,
+      },
+      {
+        id: 'crown-fall',
+        pattern: 'vertical',
+        x: 740,
+        y: 215,
+        amplitude: 40,
+        period: 5.7,
+        phase: -0.9,
+        collisionRadius: 22,
+      },
+    ],
   },
 ];
 
@@ -156,6 +209,48 @@ const NAVIGATION_ROUTE_CURVES = [
     end: { x: 640, y: 245 },
   },
 ];
+const LEVEL_2_ROUTE_CURVES = [
+  {
+    start: { x: 640, y: 620 },
+    control1: { x: 585, y: 605 },
+    control2: { x: 590, y: 545 },
+    end: { x: 700, y: 530 },
+  },
+  {
+    start: { x: 700, y: 530 },
+    control1: { x: 810, y: 520 },
+    control2: { x: 850, y: 475 },
+    end: { x: 800, y: 455 },
+  },
+  {
+    start: { x: 800, y: 455 },
+    control1: { x: 855, y: 400 },
+    control2: { x: 800, y: 350 },
+    end: { x: 715, y: 375 },
+  },
+  {
+    start: { x: 715, y: 375 },
+    control1: { x: 610, y: 400 },
+    control2: { x: 560, y: 340 },
+    end: { x: 620, y: 290 },
+  },
+  {
+    start: { x: 620, y: 290 },
+    control1: { x: 680, y: 230 },
+    control2: { x: 660, y: 180 },
+    end: { x: 745, y: 215 },
+  },
+  {
+    start: { x: 745, y: 215 },
+    control1: { x: 810, y: 180 },
+    control2: { x: 845, y: 145 },
+    end: { x: 920, y: 155 },
+  },
+];
+const NAVIGATION_CURVES_BY_LEVEL = {
+  1: NAVIGATION_ROUTE_CURVES,
+  2: LEVEL_2_ROUTE_CURVES,
+};
 
 function getBezierPoint(curve, t) {
   const inverse = 1 - t;
@@ -177,14 +272,14 @@ function getBezierPoint(curve, t) {
   };
 }
 
-function createNavigationRoute() {
+function createNavigationRoute(curves = NAVIGATION_ROUTE_CURVES) {
   const points = [];
   let distance = 0;
   let previous = null;
   const samplesPerCurve = 40;
 
-  for (let curveIndex = 0; curveIndex < NAVIGATION_ROUTE_CURVES.length; curveIndex += 1) {
-    const curve = NAVIGATION_ROUTE_CURVES[curveIndex];
+  for (let curveIndex = 0; curveIndex < curves.length; curveIndex += 1) {
+    const curve = curves[curveIndex];
     const firstSample = curveIndex === 0 ? 0 : 1;
     for (let step = firstSample; step <= samplesPerCurve; step += 1) {
       const point = getBezierPoint(curve, step / samplesPerCurve);
@@ -198,10 +293,6 @@ function createNavigationRoute() {
 
   return { points, length: distance };
 }
-
-const NAVIGATION_ROUTE = createNavigationRoute();
-const NAVIGATION_DESTINATION =
-  NAVIGATION_ROUTE_CURVES[NAVIGATION_ROUTE_CURVES.length - 1].end;
 
 function getShoalPosition(shoal, time) {
   const phase = (2 * Math.PI * time) / shoal.period + shoal.phase;
@@ -375,10 +466,14 @@ function loadLevel(levelIndex) {
     return false;
   }
 
+  const routeCurves = NAVIGATION_CURVES_BY_LEVEL[definition.index] || NAVIGATION_ROUTE_CURVES;
   gameState.level = {
     index: definition.index,
     name: definition.name,
     loaded: true,
+    routeCurves,
+    route: createNavigationRoute(routeCurves),
+    destination: routeCurves[routeCurves.length - 1].end,
     lightSource: { ...definition.lightSource },
     receiver: { ...definition.receiver },
     shoals: (definition.shoals || []).map((shoal) => ({
@@ -546,8 +641,9 @@ function isNavigationRouteActive() {
 }
 
 function getNavigationRoutePosition(routeDistance) {
-  const points = NAVIGATION_ROUTE.points;
-  const distance = Math.max(0, Math.min(NAVIGATION_ROUTE.length, routeDistance));
+  const route = gameState.level.route;
+  const points = route.points;
+  const distance = Math.max(0, Math.min(route.length, routeDistance));
   let upperIndex = 1;
   while (upperIndex < points.length - 1 && points[upperIndex].distance < distance) {
     upperIndex += 1;
@@ -565,7 +661,7 @@ function getNavigationRoutePosition(routeDistance) {
 }
 
 function getNearestNavigationRoutePoint(x, y) {
-  const points = NAVIGATION_ROUTE.points;
+  const points = gameState.level.route.points;
   let closest = null;
 
   for (let i = 1; i < points.length; i += 1) {
@@ -1036,7 +1132,7 @@ function updatePlayer(dt) {
     }
   }
 
-  player.routeDistance = Math.max(0, Math.min(NAVIGATION_ROUTE.length, player.routeDistance));
+  player.routeDistance = Math.max(0, Math.min(gameState.level.route.length, player.routeDistance));
   const routePosition = getNavigationRoutePosition(player.routeDistance);
   player.x = routePosition.x;
   player.y = routePosition.y;
@@ -1059,7 +1155,7 @@ function updatePlayer(dt) {
     return;
   }
 
-  if (player.routeDistance >= NAVIGATION_ROUTE.length) {
+  if (player.routeDistance >= gameState.level.route.length) {
     setGameState(GAME_STATUS.LEVEL_COMPLETE);
   }
 }
@@ -1098,20 +1194,22 @@ function renderViewportBackdrop() {
   const cx = displayWidth / 2;
   const cy = displayHeight / 2;
   const radius = Math.max(displayWidth, displayHeight) * 0.72;
+  const levelTwo = gameState.level.index === 2;
 
   const grad = ctx.createRadialGradient(cx, cy, 20, cx, cy, radius);
-  grad.addColorStop(0, '#221c3a');
-  grad.addColorStop(0.5, '#131526');
-  grad.addColorStop(1, '#090a12');
+  grad.addColorStop(0, levelTwo ? '#251746' : '#221c3a');
+  grad.addColorStop(0.5, levelTwo ? '#13142d' : '#131526');
+  grad.addColorStop(1, levelTwo ? '#070a19' : '#090a12');
 
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, displayWidth, displayHeight);
 }
 
 function traceNavigationRoute() {
+  const curves = gameState.level.routeCurves;
   ctx.beginPath();
-  for (let i = 0; i < NAVIGATION_ROUTE_CURVES.length; i += 1) {
-    const curve = NAVIGATION_ROUTE_CURVES[i];
+  for (let i = 0; i < curves.length; i += 1) {
+    const curve = curves[i];
     if (i === 0) {
       ctx.moveTo(curve.start.x, curve.start.y);
     }
@@ -1130,24 +1228,46 @@ function traceNavigationRoute() {
  * Draws the crystalline cavern and its glowing navigation channel.
  */
 function renderCaveEnvironment() {
+  const levelTwo = gameState.level.index === 2;
   const base = ctx.createLinearGradient(0, 0, 0, GAME_CONFIG.height);
-  base.addColorStop(0, '#101126');
-  base.addColorStop(0.52, '#11172c');
-  base.addColorStop(1, '#090d1d');
+  base.addColorStop(0, levelTwo ? '#100d29' : '#101126');
+  base.addColorStop(0.52, levelTwo ? '#111532' : '#11172c');
+  base.addColorStop(1, levelTwo ? '#080b20' : '#090d1d');
   ctx.fillStyle = base;
   ctx.fillRect(0, 0, GAME_CONFIG.width, GAME_CONFIG.height);
 
   const cavernGlow = ctx.createRadialGradient(640, 350, 25, 640, 350, 590);
-  cavernGlow.addColorStop(0, 'rgba(42, 69, 117, 0.28)');
-  cavernGlow.addColorStop(0.48, 'rgba(32, 37, 83, 0.15)');
+  cavernGlow.addColorStop(
+    0,
+    levelTwo ? 'rgba(70, 62, 156, 0.34)' : 'rgba(42, 69, 117, 0.28)'
+  );
+  cavernGlow.addColorStop(
+    0.48,
+    levelTwo ? 'rgba(31, 71, 128, 0.2)' : 'rgba(32, 37, 83, 0.15)'
+  );
   cavernGlow.addColorStop(1, 'rgba(7, 9, 23, 0)');
   ctx.fillStyle = cavernGlow;
   ctx.fillRect(0, 0, GAME_CONFIG.width, GAME_CONFIG.height);
+  if (levelTwo) {
+    const cyanGlow = ctx.createRadialGradient(950, 245, 8, 950, 245, 340);
+    cyanGlow.addColorStop(0, 'rgba(43, 178, 224, 0.2)');
+    cyanGlow.addColorStop(1, 'rgba(43, 178, 224, 0)');
+    ctx.fillStyle = cyanGlow;
+    ctx.fillRect(0, 0, GAME_CONFIG.width, GAME_CONFIG.height);
+    const violetGlow = ctx.createRadialGradient(350, 270, 6, 350, 270, 310);
+    violetGlow.addColorStop(0, 'rgba(133, 77, 220, 0.17)');
+    violetGlow.addColorStop(1, 'rgba(133, 77, 220, 0)');
+    ctx.fillStyle = violetGlow;
+    ctx.fillRect(0, 0, GAME_CONFIG.width, GAME_CONFIG.height);
+  }
 
   const wallGradient = ctx.createLinearGradient(0, 0, 245, 0);
-  wallGradient.addColorStop(0, '#090b19');
-  wallGradient.addColorStop(0.58, '#17152e');
-  wallGradient.addColorStop(1, 'rgba(31, 30, 64, 0.2)');
+  wallGradient.addColorStop(0, levelTwo ? '#08091d' : '#090b19');
+  wallGradient.addColorStop(0.58, levelTwo ? '#1d173b' : '#17152e');
+  wallGradient.addColorStop(
+    1,
+    levelTwo ? 'rgba(33, 48, 104, 0.28)' : 'rgba(31, 30, 64, 0.2)'
+  );
 
   ctx.fillStyle = wallGradient;
   ctx.beginPath();
@@ -1184,16 +1304,21 @@ function renderCaveEnvironment() {
   ctx.lineTo(0, GAME_CONFIG.height);
   ctx.closePath();
   const mirroredWallGradient = ctx.createLinearGradient(0, 0, 245, 0);
-  mirroredWallGradient.addColorStop(0, '#090b19');
-  mirroredWallGradient.addColorStop(0.58, '#17152e');
-  mirroredWallGradient.addColorStop(1, 'rgba(31, 30, 64, 0.2)');
+  mirroredWallGradient.addColorStop(0, levelTwo ? '#08091d' : '#090b19');
+  mirroredWallGradient.addColorStop(0.58, levelTwo ? '#1d173b' : '#17152e');
+  mirroredWallGradient.addColorStop(
+    1,
+    levelTwo ? 'rgba(33, 48, 104, 0.28)' : 'rgba(31, 30, 64, 0.2)'
+  );
   ctx.fillStyle = mirroredWallGradient;
   ctx.fill();
   ctx.restore();
 
   ctx.save();
   ctx.lineWidth = 2;
-  ctx.strokeStyle = 'rgba(116, 110, 190, 0.16)';
+  ctx.strokeStyle = levelTwo
+    ? 'rgba(112, 179, 244, 0.23)'
+    : 'rgba(116, 110, 190, 0.16)';
   ctx.beginPath();
   ctx.moveTo(185, 0);
   ctx.lineTo(158, 88);
@@ -1257,10 +1382,10 @@ function renderCaveEnvironment() {
   ctx.setLineDash([]);
 
   const waypoints = [
-    { ...NAVIGATION_ROUTE_CURVES[0].start, r: 7 },
-    ...NAVIGATION_ROUTE_CURVES.map((curve, index) => ({
+    { ...gameState.level.routeCurves[0].start, r: 7 },
+    ...gameState.level.routeCurves.map((curve, index) => ({
       ...curve.end,
-      r: index === NAVIGATION_ROUTE_CURVES.length - 1 ? 9 : 8,
+      r: index === gameState.level.routeCurves.length - 1 ? 9 : 8,
     })),
   ];
   for (let i = 0; i < waypoints.length; i += 1) {
@@ -1283,6 +1408,13 @@ function renderCaveEnvironment() {
   drawCrystalCluster(1228, 615, 154, -1.82, 0.68);
   drawCrystalCluster(348, 19, 76, 3.02, 0.32);
   drawCrystalCluster(935, 704, 92, -0.12, 0.34);
+  if (levelTwo) {
+    drawCrystalCluster(258, 238, 104, 0.38, 0.55);
+    drawCrystalCluster(1025, 255, 116, -0.52, 0.58);
+    drawCrystalCluster(282, 650, 112, 1.08, 0.5);
+    drawCrystalCluster(1004, 640, 122, -1.12, 0.52);
+    drawCrystalCluster(642, 16, 106, 3.06, 0.42);
+  }
 }
 
 /**
@@ -1917,7 +2049,7 @@ function drawDestinationMarker() {
   const pulse = 0.82 + 0.18 * Math.sin(gameState.time * 3.5);
 
   ctx.save();
-  ctx.translate(NAVIGATION_DESTINATION.x, NAVIGATION_DESTINATION.y);
+  ctx.translate(gameState.level.destination.x, gameState.level.destination.y);
   ctx.globalAlpha = active ? 0.95 : 0.58;
   ctx.strokeStyle = color;
   ctx.shadowColor = color;
@@ -2040,7 +2172,7 @@ function renderNavigationHud() {
   const destinationStatus = gameState.status === GAME_STATUS.LEVEL_COMPLETE
     ? 'REACHED'
     : routeOpen
-      ? `${Math.round((1 - gameState.player.routeDistance / NAVIGATION_ROUTE.length) * 100)}% REMAINING`
+      ? `${Math.round((1 - gameState.player.routeDistance / gameState.level.route.length) * 100)}% REMAINING`
       : 'LOCKED';
 
   ctx.save();
