@@ -47,17 +47,36 @@ const GAME_CONFIG = {
     active: false,
   },
 
-  // Initial placeholder level state
+  // Initial level state
   level: {
     index: 1,
     name: 'Uncharted Cavity',
-    total: 1,
     loaded: false,
+    mirrors: [],
+    selectedMirrorId: null,
   },
 
   // Initial game lifecycle status
   status: GAME_STATUS.MENU,
 };
+
+/**
+ * Level-specific sextant layout. Mirror behavior and rendering are shared
+ * across levels; add another entry here to reuse the same two-node system.
+ */
+const LEVEL_DEFINITIONS = [
+  {
+    index: 1,
+    name: 'Quartz Facet',
+    mirrors: [
+      { id: 'north', label: 'NORTH FACET', x: 420, y: 350, rotation: 25, target: 70 },
+      { id: 'south', label: 'SOUTH FACET', x: 860, y: 350, rotation: 145, target: 110 },
+    ],
+  },
+];
+
+const MIRROR_ROTATION_STEP = 5;
+const MIRROR_ALIGNMENT_TOLERANCE = 2;
 
 /**
  * Runtime game state cloned from GAME_CONFIG so defaults remain intact.
@@ -153,6 +172,58 @@ function createAmbientMotes() {
     });
   }
   return motes;
+}
+
+/**
+ * Loads a level's mirror data without coupling the shared puzzle to its layout.
+ */
+function loadLevel(levelIndex) {
+  const definition = LEVEL_DEFINITIONS.find((level) => level.index === levelIndex);
+  if (!definition) {
+    console.error(`Cannot load missing sextant level ${levelIndex}.`);
+    return false;
+  }
+
+  gameState.level = {
+    index: definition.index,
+    name: definition.name,
+    loaded: true,
+    mirrors: definition.mirrors.map((mirror) => ({
+      ...mirror,
+      aligned: false,
+    })),
+    selectedMirrorId: definition.mirrors[0] ? definition.mirrors[0].id : null,
+  };
+  return true;
+}
+
+function normalizeDegrees(degrees) {
+  return ((degrees % 360) + 360) % 360;
+}
+
+function getMirrorAlignmentError(mirror) {
+  const difference = normalizeDegrees(mirror.rotation - mirror.target);
+  return Math.min(difference, 360 - difference);
+}
+
+function isMirrorAligned(mirror) {
+  return getMirrorAlignmentError(mirror) <= MIRROR_ALIGNMENT_TOLERANCE;
+}
+
+function rotateSelectedMirror(direction) {
+  const mirror = gameState.level.mirrors.find(
+    (item) => item.id === gameState.level.selectedMirrorId
+  );
+  if (!mirror) {
+    return;
+  }
+
+  mirror.rotation = normalizeDegrees(mirror.rotation + direction * MIRROR_ROTATION_STEP);
+  mirror.aligned = isMirrorAligned(mirror);
+
+  if (gameState.level.mirrors.length > 0 && gameState.level.mirrors.every(isMirrorAligned)) {
+    setGameState(GAME_STATUS.LEVEL_COMPLETE);
+  }
 }
 
 /**
@@ -258,6 +329,9 @@ function setGameState(nextStatus) {
 
   if (nextStatus === GAME_STATUS.PLAYING) {
     Object.assign(gameState.player, GAME_CONFIG.player, { active: true });
+    if (!loadLevel(gameState.level.index)) {
+      return;
+    }
   } else {
     gameState.player.active = false;
     gameState.player.velocityX = 0;
@@ -315,6 +389,16 @@ function handlePointerUp(event) {
   if (wasDown && pointer.hoveredButtonId) {
     handleButtonClick(pointer.hoveredButtonId);
   } else if (wasDown && gameState.status === GAME_STATUS.PLAYING) {
+    const selectedMirror = gameState.level.mirrors.find(
+      (mirror) => Math.hypot(pt.x - mirror.x, pt.y - mirror.y) <= 78
+    );
+    if (selectedMirror) {
+      gameState.level.selectedMirrorId = selectedMirror.id;
+      rotateSelectedMirror(1);
+      updateHoverState();
+      return;
+    }
+
     const player = gameState.player;
     const bounds = getPlayerBounds();
     player.targetX = Math.max(bounds.minX, Math.min(bounds.maxX, pt.x));
@@ -339,6 +423,9 @@ function handleKeyDown(event) {
   } else if (event.key === 'Escape') {
     event.preventDefault();
     setGameState(GAME_STATUS.MENU);
+  } else if (gameState.status === GAME_STATUS.PLAYING && (key === 'q' || key === 'e')) {
+    event.preventDefault();
+    rotateSelectedMirror(key === 'e' ? 1 : -1);
   } else if (gameState.status === GAME_STATUS.PLAYING && PLAYER_MOVEMENT_KEYS.has(key)) {
     event.preventDefault();
     pressedKeys.add(key);
@@ -1048,6 +1135,147 @@ function drawPlayerShip() {
 }
 
 /**
+ * Draws a quartz horizon mirror and its angle/alignment readouts.
+ */
+function drawQuartzMirror(mirror) {
+  const aligned = isMirrorAligned(mirror);
+  const selected = mirror.id === gameState.level.selectedMirrorId;
+  const pulse = 0.82 + 0.18 * Math.sin(gameState.time * 4 + mirror.x);
+  const angle = (mirror.rotation * Math.PI) / 180;
+  const targetAngle = (mirror.target * Math.PI) / 180;
+
+  ctx.save();
+  ctx.translate(mirror.x, mirror.y);
+
+  const glow = ctx.createRadialGradient(0, 0, 8, 0, 0, 100);
+  glow.addColorStop(0, aligned ? 'rgba(105, 255, 219, 0.24)' : 'rgba(82, 206, 255, 0.2)');
+  glow.addColorStop(1, 'rgba(63, 117, 255, 0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(0, 0, 100, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = aligned ? 'rgba(115, 255, 218, 0.75)' : 'rgba(117, 213, 255, 0.48)';
+  ctx.lineWidth = selected ? 2.5 : 1.5;
+  ctx.beginPath();
+  ctx.arc(0, 0, 68, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Target bearing notch on the fixed horizon ring.
+  ctx.save();
+  ctx.rotate(targetAngle);
+  ctx.strokeStyle = '#ffe7a3';
+  ctx.shadowColor = '#ffd77b';
+  ctx.shadowBlur = 12;
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(0, -76);
+  ctx.lineTo(0, -62);
+  ctx.stroke();
+  ctx.restore();
+
+  // Faceted quartz spires anchor the rotating mirror in the node.
+  ctx.shadowColor = aligned ? '#71ffdb' : '#59dfff';
+  ctx.shadowBlur = 18 * pulse;
+  const crystalGradient = ctx.createLinearGradient(-26, -42, 28, 45);
+  crystalGradient.addColorStop(0, '#e5ffff');
+  crystalGradient.addColorStop(0.24, '#76eaff');
+  crystalGradient.addColorStop(0.62, '#627bdf');
+  crystalGradient.addColorStop(1, '#292b69');
+  ctx.fillStyle = crystalGradient;
+  ctx.strokeStyle = 'rgba(218, 255, 255, 0.88)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(-38, 24);
+  ctx.lineTo(-28, -28);
+  ctx.lineTo(-15, -47);
+  ctx.lineTo(-4, -20);
+  ctx.lineTo(-7, 27);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(9, 28);
+  ctx.lineTo(13, -22);
+  ctx.lineTo(28, -42);
+  ctx.lineTo(39, -5);
+  ctx.lineTo(31, 29);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // The quartz mirror plate and its bearing line rotate together.
+  ctx.save();
+  ctx.rotate(angle);
+  ctx.shadowColor = aligned ? '#75ffdc' : '#70efff';
+  ctx.shadowBlur = 20 * pulse;
+  ctx.fillStyle = aligned ? 'rgba(125, 255, 220, 0.9)' : 'rgba(170, 248, 255, 0.88)';
+  ctx.strokeStyle = '#f3ffff';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, -48);
+  ctx.lineTo(13, -11);
+  ctx.lineTo(0, 48);
+  ctx.lineTo(-13, -11);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, -40);
+  ctx.lineTo(0, 39);
+  ctx.stroke();
+  ctx.restore();
+
+  // Hexagonal mounting pedestal.
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = 'rgba(15, 22, 48, 0.94)';
+  ctx.strokeStyle = aligned ? 'rgba(117, 255, 219, 0.9)' : 'rgba(141, 203, 255, 0.64)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-43, 50);
+  ctx.lineTo(-33, 39);
+  ctx.lineTo(33, 39);
+  ctx.lineTo(43, 50);
+  ctx.lineTo(33, 61);
+  ctx.lineTo(-33, 61);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = selected ? '#f7f4e9' : 'rgba(221, 229, 255, 0.86)';
+  ctx.font = '600 13px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText(mirror.label, 0, -94);
+
+  ctx.font = '500 12px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillStyle = 'rgba(220, 229, 250, 0.78)';
+  ctx.fillText(`MIRROR ${Math.round(mirror.rotation)}°  /  TARGET ${mirror.target}°`, 0, 82);
+
+  if (aligned) {
+    ctx.fillStyle = '#91ffe0';
+    ctx.shadowColor = '#6bffdd';
+    ctx.shadowBlur = 14;
+    ctx.font = '700 12px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('✓ ALIGNED', 0, 104);
+  } else if (selected) {
+    ctx.fillStyle = '#ffe3a0';
+    ctx.font = '600 11px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('SELECTED', 0, 104);
+  }
+  ctx.restore();
+}
+
+function renderSextantArray() {
+  for (let i = 0; i < gameState.level.mirrors.length; i += 1) {
+    drawQuartzMirror(gameState.level.mirrors[i]);
+  }
+}
+
+/**
  * Draws lightweight navigation controls without obscuring the cavern.
  */
 function renderNavigationHud() {
@@ -1059,13 +1287,14 @@ function renderNavigationHud() {
 
   ctx.fillStyle = '#a8f3ff';
   ctx.font = '600 13px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.fillText('UNCHARTED CAVITY', 50, 54);
+  ctx.fillText(`${gameState.level.name.toUpperCase()}  •  LEVEL ${gameState.level.index}`, 50, 54);
 
   ctx.fillStyle = 'rgba(230, 238, 255, 0.82)';
   ctx.font = '400 14px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.fillText('WASD / ARROWS TO SAIL  |  CLICK TO STEER', 50, 82);
+  ctx.fillText('CLICK MIRROR OR Q / E TO ROTATE  |  WASD TO SAIL', 50, 82);
   ctx.restore();
 
+  renderSextantArray();
   drawCanvasButton(BUTTONS.backToMenu, false);
 }
 
@@ -1206,8 +1435,8 @@ function render() {
       break;
     case GAME_STATUS.LEVEL_COMPLETE:
       renderPlaceholderStateScreen(
-        'LEVEL COMPLETE',
-        'Sector bearing calibrated. Ready for the next cavity.'
+        'FACETS ALIGNED',
+        'Both quartz horizon mirrors are calibrated.'
       );
       break;
     case GAME_STATUS.WIN:
@@ -1280,6 +1509,7 @@ function initGame() {
   }
 
   ambientMotes = createAmbientMotes();
+  loadLevel(GAME_CONFIG.level.index);
   gameState.status = GAME_STATUS.MENU;
   gameState.stateTime = 0;
 
