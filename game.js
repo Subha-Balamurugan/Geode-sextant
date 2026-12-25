@@ -2,7 +2,7 @@
 
 /* ==========================================================================
    G0680: Geode Sextant - Main Canvas Screen, State System & Game Loop
-   Note: Puzzle objectives and hazards are not implemented yet.
+   Note: EMP hazards are not implemented yet.
    ========================================================================== */
 
 /**
@@ -42,6 +42,10 @@ const GAME_CONFIG = {
     velocityX: 0,
     velocityY: 0,
     collisionRadius: 20,
+    health: 4,
+    maxHealth: 4,
+    collisionCooldown: 0,
+    collisionTime: 0,
     targetX: null,
     targetY: null,
     routeDistance: 0,
@@ -56,6 +60,8 @@ const GAME_CONFIG = {
     loaded: false,
     mirrors: [],
     selectedMirrorId: null,
+    shoals: [],
+    shoalTime: 0,
   },
 
   // Initial game lifecycle status
@@ -75,6 +81,39 @@ const LEVEL_DEFINITIONS = [
     mirrors: [
       { id: 'north', label: 'NORTH FACET', x: 420, y: 350, rotation: 25, target: 70 },
       { id: 'south', label: 'SOUTH FACET', x: 860, y: 350, rotation: 145, target: 110 },
+    ],
+    shoals: [
+      {
+        id: 'cross-current',
+        pattern: 'horizontal',
+        x: 626.6,
+        y: 547.6,
+        amplitude: 54,
+        period: 5.6,
+        phase: -Math.PI / 2,
+        collisionRadius: 22,
+      },
+      {
+        id: 'falling-drift',
+        pattern: 'vertical',
+        x: 692.4,
+        y: 461.2,
+        amplitude: 48,
+        period: 7.2,
+        phase: -1.31,
+        collisionRadius: 22,
+      },
+      {
+        id: 'orbiting-shoal',
+        pattern: 'loop',
+        x: 662.2,
+        y: 351.8,
+        amplitudeX: 58,
+        amplitudeY: 28,
+        period: 8.4,
+        phase: 0.46,
+        collisionRadius: 23,
+      },
     ],
   },
 ];
@@ -151,6 +190,28 @@ function createNavigationRoute() {
 const NAVIGATION_ROUTE = createNavigationRoute();
 const NAVIGATION_DESTINATION =
   NAVIGATION_ROUTE_CURVES[NAVIGATION_ROUTE_CURVES.length - 1].end;
+
+function getShoalPosition(shoal, time) {
+  const phase = (2 * Math.PI * time) / shoal.period + shoal.phase;
+  const originX = shoal.originX === undefined ? shoal.x : shoal.originX;
+  const originY = shoal.originY === undefined ? shoal.y : shoal.originY;
+  if (shoal.pattern === 'horizontal') {
+    return {
+      x: originX + Math.cos(phase) * shoal.amplitude,
+      y: originY,
+    };
+  }
+  if (shoal.pattern === 'vertical') {
+    return {
+      x: originX,
+      y: originY + Math.cos(phase) * shoal.amplitude,
+    };
+  }
+  return {
+    x: originX + Math.cos(phase) * shoal.amplitudeX,
+    y: originY + Math.sin(phase) * shoal.amplitudeY,
+  };
+}
 
 /**
  * Runtime game state cloned from GAME_CONFIG so defaults remain intact.
@@ -260,6 +321,13 @@ function loadLevel(levelIndex) {
     loaded: true,
     lightSource: { ...definition.lightSource },
     receiver: { ...definition.receiver },
+    shoals: (definition.shoals || []).map((shoal) => ({
+      ...shoal,
+      originX: shoal.x,
+      originY: shoal.y,
+      ...getShoalPosition(shoal, 0),
+    })),
+    shoalTime: 0,
     mirrors: definition.mirrors.map((mirror) => ({
       ...mirror,
       aligned: false,
@@ -440,6 +508,46 @@ function getNearestNavigationRoutePoint(x, y) {
   }
 
   return closest;
+}
+
+function updateShoals(dt) {
+  gameState.level.shoalTime += dt;
+  for (let i = 0; i < gameState.level.shoals.length; i += 1) {
+    const shoal = gameState.level.shoals[i];
+    Object.assign(shoal, getShoalPosition(shoal, gameState.level.shoalTime));
+  }
+}
+
+function checkShoalCollision() {
+  const player = gameState.player;
+  if (player.collisionCooldown > 0) {
+    return false;
+  }
+
+  const shoal = gameState.level.shoals.find(
+    (item) =>
+      Math.hypot(player.x - item.x, player.y - item.y) <=
+      player.collisionRadius + item.collisionRadius
+  );
+  if (!shoal) {
+    return false;
+  }
+
+  player.health = Math.max(0, player.health - 1);
+  player.collisionCooldown = 1.2;
+  player.collisionTime = 0.48;
+  player.targetRouteDistance = null;
+  player.routeDistance = Math.max(0, player.routeDistance - 28);
+  const safePosition = getNavigationRoutePosition(player.routeDistance);
+  player.x = safePosition.x;
+  player.y = safePosition.y;
+  player.velocityX = 0;
+  player.velocityY = 0;
+
+  if (player.health === 0) {
+    setGameState(GAME_STATUS.GAME_OVER);
+  }
+  return true;
 }
 
 function rotateSelectedMirror(direction) {
@@ -774,6 +882,8 @@ function updatePlayer(dt) {
     return;
   }
 
+  player.collisionCooldown = Math.max(0, player.collisionCooldown - dt);
+  player.collisionTime = Math.max(0, player.collisionTime - dt);
   if (!isNavigationRouteActive()) {
     player.velocityX = 0;
     player.velocityY = 0;
@@ -820,6 +930,10 @@ function updatePlayer(dt) {
     player.angle += angleDelta * (1 - Math.exp(-12 * dt));
   }
 
+  if (checkShoalCollision()) {
+    return;
+  }
+
   if (player.routeDistance >= NAVIGATION_ROUTE.length) {
     setGameState(GAME_STATUS.LEVEL_COMPLETE);
   }
@@ -831,6 +945,9 @@ function updatePlayer(dt) {
 function update(dt) {
   gameState.time += dt;
   gameState.stateTime += dt;
+  if (gameState.status === GAME_STATUS.PLAYING) {
+    updateShoals(dt);
+  }
   updatePlayer(dt);
 
   // Slowly drift ambient motes upward inside the virtual canvas area
@@ -1322,18 +1439,34 @@ function drawPlayerShip() {
   const speed = Math.hypot(player.velocityX, player.velocityY);
   const pulse = 0.82 + 0.18 * Math.sin(gameState.time * 6);
   const exhaustLength = 14 + Math.min(9, speed * 0.045) + pulse * 3;
+  const collisionFlash = player.collisionTime > 0;
 
   ctx.save();
   ctx.translate(player.x, player.y);
   ctx.rotate(player.angle + Math.PI / 2);
+  if (collisionFlash) {
+    ctx.globalAlpha = 0.45 + 0.55 * Math.abs(Math.sin(gameState.time * 30));
+  }
 
   const aura = ctx.createRadialGradient(0, 0, 2, 0, 0, 30);
-  aura.addColorStop(0, 'rgba(91, 233, 255, 0.24)');
-  aura.addColorStop(1, 'rgba(91, 233, 255, 0)');
+  aura.addColorStop(0, collisionFlash ? 'rgba(255, 91, 119, 0.42)' : 'rgba(91, 233, 255, 0.24)');
+  aura.addColorStop(1, collisionFlash ? 'rgba(255, 91, 119, 0)' : 'rgba(91, 233, 255, 0)');
   ctx.fillStyle = aura;
   ctx.beginPath();
   ctx.arc(0, 0, 30, 0, Math.PI * 2);
   ctx.fill();
+
+  if (collisionFlash) {
+    const progress = 1 - player.collisionTime / 0.48;
+    ctx.strokeStyle = 'rgba(255, 106, 129, 0.9)';
+    ctx.shadowColor = '#ff536d';
+    ctx.shadowBlur = 18;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, player.collisionRadius + 8 + progress * 28, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
 
   ctx.beginPath();
   ctx.arc(0, 0, player.collisionRadius, 0, Math.PI * 2);
@@ -1367,9 +1500,9 @@ function drawPlayerShip() {
   ctx.lineTo(-7, -9);
   ctx.closePath();
   const hull = ctx.createLinearGradient(-12, -8, 12, 8);
-  hull.addColorStop(0, '#b8f8ff');
-  hull.addColorStop(0.45, '#e9f5ff');
-  hull.addColorStop(1, '#7c82d8');
+  hull.addColorStop(0, collisionFlash ? '#ffd0d8' : '#b8f8ff');
+  hull.addColorStop(0.45, collisionFlash ? '#fff0f2' : '#e9f5ff');
+  hull.addColorStop(1, collisionFlash ? '#ed7188' : '#7c82d8');
   ctx.fillStyle = hull;
   ctx.shadowColor = '#60eaff';
   ctx.shadowBlur = 16;
@@ -1683,6 +1816,88 @@ function drawDestinationMarker() {
   ctx.restore();
 }
 
+function renderMovingShoals() {
+  for (let i = 0; i < gameState.level.shoals.length; i += 1) {
+    const shoal = gameState.level.shoals[i];
+    const rotation = gameState.level.shoalTime * (0.12 + i * 0.035) + i * 0.8;
+
+    ctx.save();
+    ctx.globalAlpha = 0.66 + 0.12 * Math.sin(gameState.level.shoalTime * 2 + i);
+    ctx.beginPath();
+    ctx.arc(shoal.x, shoal.y, shoal.collisionRadius + 8, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255, 180, 137, 0.54)';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 6]);
+    ctx.shadowColor = '#ff9a78';
+    ctx.shadowBlur = 12;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    drawShoalObstacle(shoal.x, shoal.y, rotation);
+  }
+}
+
+function drawShoalObstacle(x, y, rotation) {
+  const rocks = [
+    { x: -15, y: 2, radius: 16 },
+    { x: 1, y: -8, radius: 19 },
+    { x: 17, y: 3, radius: 14 },
+    { x: 0, y: 13, radius: 13 },
+  ];
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rotation);
+  ctx.shadowColor = 'rgba(255, 156, 121, 0.52)';
+  ctx.shadowBlur = 14;
+
+  for (let i = 0; i < rocks.length; i += 1) {
+    const rock = rocks[i];
+    ctx.save();
+    ctx.translate(rock.x, rock.y);
+    const gradient = ctx.createLinearGradient(
+      -rock.radius,
+      -rock.radius,
+      rock.radius,
+      rock.radius
+    );
+    gradient.addColorStop(0, '#b9a9a3');
+    gradient.addColorStop(0.45, '#777482');
+    gradient.addColorStop(1, '#393d51');
+    ctx.fillStyle = gradient;
+    ctx.strokeStyle = 'rgba(225, 197, 183, 0.78)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    for (let point = 0; point < 9; point += 1) {
+      const angle = (point / 9) * Math.PI * 2;
+      const unevenRadius = rock.radius * (0.82 + 0.15 * Math.sin(point * 3 + i));
+      const pointX = Math.cos(angle) * unevenRadius;
+      const pointY = Math.sin(angle) * unevenRadius * 0.82;
+      if (point === 0) {
+        ctx.moveTo(pointX, pointY);
+      } else {
+        ctx.lineTo(pointX, pointY);
+      }
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = 'rgba(232, 211, 202, 0.38)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(-rock.radius * 0.38, -rock.radius * 0.2);
+    ctx.lineTo(rock.radius * 0.12, -rock.radius * 0.48);
+    ctx.lineTo(rock.radius * 0.46, -rock.radius * 0.12);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
 /**
  * Draws lightweight navigation controls without obscuring the cavern.
  */
@@ -1696,6 +1911,10 @@ function renderNavigationHud() {
   ctx.fillStyle = '#a8f3ff';
   ctx.font = '600 13px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
   ctx.fillText(`${gameState.level.name.toUpperCase()}  •  LEVEL ${gameState.level.index}`, 50, 54);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = gameState.player.health <= 1 ? '#ff8497' : '#b9ffe9';
+  ctx.fillText(`HULL ${gameState.player.health}/${gameState.player.maxHealth}`, 444, 54);
+  ctx.textAlign = 'left';
 
   ctx.fillStyle = 'rgba(230, 238, 255, 0.82)';
   ctx.font = '400 12px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
@@ -1847,6 +2066,7 @@ function render() {
       renderMenuScreen();
       break;
     case GAME_STATUS.PLAYING:
+      renderMovingShoals();
       drawPlayerShip();
       renderNavigationHud();
       break;
@@ -1864,8 +2084,8 @@ function render() {
       break;
     case GAME_STATUS.GAME_OVER:
       renderPlaceholderStateScreen(
-        'GAME OVER',
-        'The sextant lost alignment in the cavern depths.'
+        'SHIP DISABLED',
+        'The moving shoals overwhelmed your hull.'
       );
       break;
     default:
