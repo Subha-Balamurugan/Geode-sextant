@@ -11,6 +11,7 @@
 const GAME_STATUS = Object.freeze({
   MENU: 'MENU',
   PLAYING: 'PLAYING',
+  PAUSED: 'PAUSED',
   LEVEL_COMPLETE: 'LEVEL_COMPLETE',
   WIN: 'WIN',
   GAME_OVER: 'GAME_OVER',
@@ -254,6 +255,30 @@ const BUTTONS = {
     width: 150,
     height: 48,
   },
+  pause: {
+    id: 'pause',
+    label: 'PAUSE',
+    x: 818,
+    y: 32,
+    width: 100,
+    height: 48,
+  },
+  resume: {
+    id: 'resume',
+    label: 'RESUME',
+    x: 818,
+    y: 32,
+    width: 100,
+    height: 48,
+  },
+  restart: {
+    id: 'restart',
+    label: 'RESTART',
+    x: 930,
+    y: 32,
+    width: 140,
+    height: 48,
+  },
 };
 
 /** Pointer tracking state in virtual canvas coordinates. */
@@ -460,7 +485,10 @@ function isSextantAligned() {
 }
 
 function isNavigationRouteActive() {
-  return gameState.status === GAME_STATUS.PLAYING && isSextantAligned();
+  return (
+    (gameState.status === GAME_STATUS.PLAYING || gameState.status === GAME_STATUS.PAUSED) &&
+    isSextantAligned()
+  );
 }
 
 function getNavigationRoutePosition(routeDistance) {
@@ -606,20 +634,20 @@ function getMirrorAtPoint(x, y) {
  * Returns the active interactive button(s) for the current game state.
  */
 function getActiveButtons() {
-  if (gameState.status === GAME_STATUS.MENU) {
-    return [BUTTONS.play];
+  switch (gameState.status) {
+    case GAME_STATUS.MENU:
+      return [BUTTONS.play];
+    case GAME_STATUS.PLAYING:
+      return [BUTTONS.pause, BUTTONS.restart, BUTTONS.backToMenu, ...getMirrorRotationButtons()];
+    case GAME_STATUS.PAUSED:
+      return [BUTTONS.resume, BUTTONS.restart, BUTTONS.backToMenu];
+    case GAME_STATUS.LEVEL_COMPLETE:
+    case GAME_STATUS.WIN:
+    case GAME_STATUS.GAME_OVER:
+      return [BUTTONS.restart, BUTTONS.backToMenu];
+    default:
+      return [];
   }
-  if (
-    gameState.status === GAME_STATUS.PLAYING ||
-    gameState.status === GAME_STATUS.LEVEL_COMPLETE ||
-    gameState.status === GAME_STATUS.WIN ||
-    gameState.status === GAME_STATUS.GAME_OVER
-  ) {
-    return gameState.status === GAME_STATUS.PLAYING
-      ? [BUTTONS.backToMenu, ...getMirrorRotationButtons()]
-      : [BUTTONS.backToMenu];
-  }
-  return [];
 }
 
 /**
@@ -670,7 +698,8 @@ function updateHoverState() {
   if (canvas) {
     const hoveringMirror = gameState.status === GAME_STATUS.PLAYING &&
       getMirrorAtPoint(pointer.x, pointer.y);
-    const hoveringRoute = isNavigationRouteActive() &&
+    const hoveringRoute = gameState.status === GAME_STATUS.PLAYING &&
+      isNavigationRouteActive() &&
       getNearestNavigationRoutePoint(pointer.x, pointer.y).separation <=
         NAVIGATION_ROUTE_SAFE_RADIUS;
     canvas.style.cursor = hovered
@@ -700,11 +729,17 @@ function setGameState(nextStatus) {
     return;
   }
 
-  if (nextStatus === GAME_STATUS.PLAYING) {
+  if (nextStatus === GAME_STATUS.PLAYING && gameState.status === GAME_STATUS.PAUSED) {
+    gameState.player.active = true;
+  } else if (nextStatus === GAME_STATUS.PLAYING) {
     Object.assign(gameState.player, GAME_CONFIG.player, { active: true });
     if (!loadLevel(gameState.level.index)) {
       return;
     }
+  } else if (nextStatus === GAME_STATUS.PAUSED) {
+    gameState.player.velocityX = 0;
+    gameState.player.velocityY = 0;
+    pressedKeys.clear();
   } else {
     gameState.player.active = false;
     gameState.player.velocityX = 0;
@@ -726,6 +761,13 @@ function setGameState(nextStatus) {
  */
 function handleButtonClick(buttonId) {
   if (buttonId === 'play') {
+    setGameState(GAME_STATUS.PLAYING);
+  } else if (buttonId === 'pause') {
+    setGameState(GAME_STATUS.PAUSED);
+  } else if (buttonId === 'resume') {
+    setGameState(GAME_STATUS.PLAYING);
+  } else if (buttonId === 'restart') {
+    setGameState(GAME_STATUS.MENU);
     setGameState(GAME_STATUS.PLAYING);
   } else if (buttonId === 'backToMenu') {
     setGameState(GAME_STATUS.MENU);
@@ -799,7 +841,11 @@ function handleKeyDown(event) {
     }
   } else if (event.key === 'Escape') {
     event.preventDefault();
-    setGameState(GAME_STATUS.MENU);
+    setGameState(
+      gameState.status === GAME_STATUS.PAUSED
+        ? GAME_STATUS.PLAYING
+        : GAME_STATUS.MENU
+    );
   } else if (
     gameState.status === GAME_STATUS.PLAYING &&
     ['a', 'd', 'arrowleft', 'arrowright'].includes(key)
@@ -947,8 +993,8 @@ function update(dt) {
   gameState.stateTime += dt;
   if (gameState.status === GAME_STATUS.PLAYING) {
     updateShoals(dt);
+    updatePlayer(dt);
   }
-  updatePlayer(dt);
 
   // Slowly drift ambient motes upward inside the virtual canvas area
   for (let i = 0; i < ambientMotes.length; i += 1) {
@@ -1772,15 +1818,17 @@ function drawQuartzMirror(mirror, beamPath) {
   ctx.restore();
 }
 
-function renderSextantArray() {
-  const beamPath = calculateBeamPath();
-  drawBeamPath(beamPath);
+function renderSextantArray(beamPath) {
+  const currentBeamPath = beamPath || calculateBeamPath();
+  drawBeamPath(currentBeamPath);
   for (let i = 0; i < gameState.level.mirrors.length; i += 1) {
-    drawQuartzMirror(gameState.level.mirrors[i], beamPath);
+    drawQuartzMirror(gameState.level.mirrors[i], currentBeamPath);
   }
-  const controls = getMirrorRotationButtons();
-  for (let i = 0; i < controls.length; i += 1) {
-    drawCanvasButton(controls[i], false);
+  if (gameState.status === GAME_STATUS.PLAYING) {
+    const controls = getMirrorRotationButtons();
+    for (let i = 0; i < controls.length; i += 1) {
+      drawCanvasButton(controls[i], false);
+    }
   }
 }
 
@@ -1902,36 +1950,100 @@ function drawShoalObstacle(x, y, rotation) {
  * Draws lightweight navigation controls without obscuring the cavern.
  */
 function renderNavigationHud() {
-  ctx.save();
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = 'rgba(11, 17, 36, 0.76)';
-  ctx.fillRect(32, 32, 430, 88);
+  const beamPath = calculateBeamPath();
+  const alignedCount = gameState.level.mirrors.filter(
+    (mirror) => isMirrorAligned(mirror) && beamPath.reachedMirrors.includes(mirror.id)
+  ).length;
+  const selectedMirror = gameState.level.mirrors.find(
+    (mirror) => mirror.id === gameState.level.selectedMirrorId
+  );
+  const routeOpen = isNavigationRouteActive();
+  const destinationStatus = gameState.status === GAME_STATUS.LEVEL_COMPLETE
+    ? 'REACHED'
+    : routeOpen
+      ? `${Math.round((1 - gameState.player.routeDistance / NAVIGATION_ROUTE.length) * 100)}% REMAINING`
+      : 'LOCKED';
 
+  ctx.save();
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(10, 15, 33, 0.9)';
+  ctx.fillRect(32, 28, 500, 174);
+  ctx.strokeStyle = 'rgba(135, 205, 237, 0.58)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(32, 28, 500, 174);
+  ctx.strokeStyle = 'rgba(221, 178, 102, 0.36)';
+  ctx.strokeRect(38, 34, 488, 162);
+
+  ctx.textAlign = 'left';
   ctx.fillStyle = '#a8f3ff';
-  ctx.font = '600 13px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.fillText(`${gameState.level.name.toUpperCase()}  •  LEVEL ${gameState.level.index}`, 50, 54);
+  ctx.font = '700 15px Georgia, "Times New Roman", serif';
+  ctx.fillText(`${gameState.level.name.toUpperCase()}  ·  LEVEL ${gameState.level.index}`, 50, 51);
   ctx.textAlign = 'right';
   ctx.fillStyle = gameState.player.health <= 1 ? '#ff8497' : '#b9ffe9';
-  ctx.fillText(`HULL ${gameState.player.health}/${gameState.player.maxHealth}`, 444, 54);
-  ctx.textAlign = 'left';
+  ctx.font = '600 12px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText(`HULL ${gameState.player.health}/${gameState.player.maxHealth}`, 514, 51);
 
-  ctx.fillStyle = 'rgba(230, 238, 255, 0.82)';
-  ctx.font = '400 12px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.fillText('CLICK MIRROR  |  A / D OR ← / → ROTATE', 50, 80);
-  ctx.fillStyle = isNavigationRouteActive() ? '#9bffe5' : 'rgba(170, 185, 215, 0.78)';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#dce8f6';
+  ctx.font = '600 11px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText('SEXTANT ALIGNMENT', 50, 75);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = alignedCount === gameState.level.mirrors.length ? '#9bffe5' : '#e2c88d';
+  ctx.fillText(`${alignedCount} / ${gameState.level.mirrors.length} MIRRORS`, 514, 75);
+
+  const progressWidth = 464;
+  ctx.fillStyle = 'rgba(118, 140, 174, 0.24)';
+  ctx.fillRect(50, 85, progressWidth, 7);
+  if (gameState.level.mirrors.length > 0) {
+    const progress = alignedCount / gameState.level.mirrors.length;
+    const progressGradient = ctx.createLinearGradient(50, 0, 50 + progressWidth, 0);
+    progressGradient.addColorStop(0, '#42c9e8');
+    progressGradient.addColorStop(1, '#8affd4');
+    ctx.fillStyle = progressGradient;
+    ctx.fillRect(50, 85, progressWidth * progress, 7);
+  }
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#e4d9bd';
   ctx.fillText(
-    isNavigationRouteActive()
-      ? 'W / ↑ FORWARD  |  S / ↓ REVERSE  |  CLICK LANE'
-      : 'ALIGN BOTH MIRRORS TO OPEN THE SAFE LANE',
+    selectedMirror
+      ? `SELECTED MIRROR  ·  ${selectedMirror.label}  ·  ${Math.round(selectedMirror.rotation)}°  →  TARGET ${selectedMirror.target}°`
+      : 'SELECTED MIRROR  ·  NONE',
     50,
-    102
+    111
+  );
+
+  ctx.fillStyle = routeOpen ? '#9bffe5' : '#b1bdd1';
+  ctx.fillText(`SAFE SEA LANE  ·  ${routeOpen ? 'OPEN' : 'LOCKED'}`, 50, 136);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = destinationStatus === 'LOCKED' ? '#a5afc4' : '#9defff';
+  ctx.fillText(
+    `DESTINATION  ·  ${destinationStatus}`,
+    514,
+    136
+  );
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = 'rgba(222, 231, 246, 0.78)';
+  ctx.font = '400 10px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText(
+    'CLICK MIRROR  ·  A / D OR ← / → ROTATE  ·  W / ↑ SAIL  ·  S / ↓ REVERSE  ·  CLICK LANE',
+    50,
+    176
   );
   ctx.restore();
 
-  renderSextantArray();
+  renderSextantArray(beamPath);
   drawDestinationMarker();
-  drawCanvasButton(BUTTONS.backToMenu, false);
+  const buttons = getActiveButtons();
+  for (let i = 0; i < buttons.length; i += 1) {
+    if (
+      buttons[i].id !== 'rotateMirrorLeft' &&
+      buttons[i].id !== 'rotateMirrorRight'
+    ) {
+      drawCanvasButton(buttons[i], false);
+    }
+  }
 }
 
 /* --------------------------------------------------------------------------
@@ -2037,7 +2149,36 @@ function renderPlaceholderStateScreen(heading, subtitle) {
 
   ctx.restore();
 
+  drawCanvasButton(BUTTONS.restart, false);
   drawCanvasButton(BUTTONS.backToMenu, false);
+}
+
+function renderPausedScreen() {
+  renderMovingShoals();
+  drawPlayerShip();
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(5, 8, 20, 0.48)';
+  ctx.fillRect(22, 22, GAME_CONFIG.width - 44, GAME_CONFIG.height - 44);
+  ctx.restore();
+
+  renderNavigationHud();
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(12, 17, 35, 0.94)';
+  ctx.strokeStyle = 'rgba(232, 198, 122, 0.72)';
+  ctx.lineWidth = 2;
+  ctx.fillRect(482, 310, 316, 116);
+  ctx.strokeRect(482, 310, 316, 116);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#f4e6bf';
+  ctx.font = '700 34px Georgia, "Times New Roman", serif';
+  ctx.fillText('PAUSED', GAME_CONFIG.width / 2, 350);
+  ctx.fillStyle = '#c9d6e8';
+  ctx.font = '400 14px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText('Press Esc or choose RESUME to continue', GAME_CONFIG.width / 2, 390);
+  ctx.restore();
 }
 
 /**
@@ -2069,6 +2210,9 @@ function render() {
       renderMovingShoals();
       drawPlayerShip();
       renderNavigationHud();
+      break;
+    case GAME_STATUS.PAUSED:
+      renderPausedScreen();
       break;
     case GAME_STATUS.LEVEL_COMPLETE:
       renderPlaceholderStateScreen(
