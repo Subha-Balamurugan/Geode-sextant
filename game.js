@@ -76,6 +76,8 @@ const LEVEL_DEFINITIONS = [
 ];
 
 const MIRROR_ROTATION_STEP = 5;
+const MIRROR_MIN_ANGLE = 0;
+const MIRROR_MAX_ANGLE = 180;
 const MIRROR_ALIGNMENT_TOLERANCE = 2;
 
 /**
@@ -131,13 +133,9 @@ const pointer = {
 
 const PLAYER_MOVEMENT_KEYS = new Set([
   'w',
-  'a',
   's',
-  'd',
   'arrowup',
-  'arrowleft',
   'arrowdown',
-  'arrowright',
 ]);
 const pressedKeys = new Set();
 
@@ -218,12 +216,52 @@ function rotateSelectedMirror(direction) {
     return;
   }
 
-  mirror.rotation = normalizeDegrees(mirror.rotation + direction * MIRROR_ROTATION_STEP);
+  mirror.rotation = Math.max(
+    MIRROR_MIN_ANGLE,
+    Math.min(
+      MIRROR_MAX_ANGLE,
+      mirror.rotation + direction * MIRROR_ROTATION_STEP
+    )
+  );
   mirror.aligned = isMirrorAligned(mirror);
 
   if (gameState.level.mirrors.length > 0 && gameState.level.mirrors.every(isMirrorAligned)) {
     setGameState(GAME_STATUS.LEVEL_COMPLETE);
   }
+}
+
+function getMirrorRotationButtons() {
+  const mirror = gameState.level.mirrors.find(
+    (item) => item.id === gameState.level.selectedMirrorId
+  );
+  if (!mirror) {
+    return [];
+  }
+
+  return [
+    {
+      id: 'rotateMirrorLeft',
+      label: '- 5°',
+      x: mirror.x - 52,
+      y: mirror.y + 130,
+      width: 48,
+      height: 34,
+    },
+    {
+      id: 'rotateMirrorRight',
+      label: '+ 5°',
+      x: mirror.x + 4,
+      y: mirror.y + 130,
+      width: 48,
+      height: 34,
+    },
+  ];
+}
+
+function getMirrorAtPoint(x, y) {
+  return gameState.level.mirrors.find(
+    (mirror) => Math.hypot(x - mirror.x, y - mirror.y) <= 78
+  );
 }
 
 /**
@@ -239,7 +277,9 @@ function getActiveButtons() {
     gameState.status === GAME_STATUS.WIN ||
     gameState.status === GAME_STATUS.GAME_OVER
   ) {
-    return [BUTTONS.backToMenu];
+    return gameState.status === GAME_STATUS.PLAYING
+      ? [BUTTONS.backToMenu, ...getMirrorRotationButtons()]
+      : [BUTTONS.backToMenu];
   }
   return [];
 }
@@ -302,11 +342,15 @@ function updateHoverState() {
 
   pointer.hoveredButtonId = hovered;
   if (canvas) {
+    const hoveringMirror = gameState.status === GAME_STATUS.PLAYING &&
+      getMirrorAtPoint(pointer.x, pointer.y);
     canvas.style.cursor = hovered
       ? 'pointer'
-      : gameState.status === GAME_STATUS.PLAYING
-        ? 'crosshair'
-        : 'default';
+      : hoveringMirror
+        ? 'pointer'
+        : gameState.status === GAME_STATUS.PLAYING
+          ? 'crosshair'
+          : 'default';
   }
 }
 
@@ -355,6 +399,10 @@ function handleButtonClick(buttonId) {
     setGameState(GAME_STATUS.PLAYING);
   } else if (buttonId === 'backToMenu') {
     setGameState(GAME_STATUS.MENU);
+  } else if (buttonId === 'rotateMirrorLeft') {
+    rotateSelectedMirror(-1);
+  } else if (buttonId === 'rotateMirrorRight') {
+    rotateSelectedMirror(1);
   }
 }
 
@@ -389,12 +437,9 @@ function handlePointerUp(event) {
   if (wasDown && pointer.hoveredButtonId) {
     handleButtonClick(pointer.hoveredButtonId);
   } else if (wasDown && gameState.status === GAME_STATUS.PLAYING) {
-    const selectedMirror = gameState.level.mirrors.find(
-      (mirror) => Math.hypot(pt.x - mirror.x, pt.y - mirror.y) <= 78
-    );
+    const selectedMirror = getMirrorAtPoint(pt.x, pt.y);
     if (selectedMirror) {
       gameState.level.selectedMirrorId = selectedMirror.id;
-      rotateSelectedMirror(1);
       updateHoverState();
       return;
     }
@@ -423,9 +468,12 @@ function handleKeyDown(event) {
   } else if (event.key === 'Escape') {
     event.preventDefault();
     setGameState(GAME_STATUS.MENU);
-  } else if (gameState.status === GAME_STATUS.PLAYING && (key === 'q' || key === 'e')) {
+  } else if (
+    gameState.status === GAME_STATUS.PLAYING &&
+    ['a', 'd', 'arrowleft', 'arrowright'].includes(key)
+  ) {
     event.preventDefault();
-    rotateSelectedMirror(key === 'e' ? 1 : -1);
+    rotateSelectedMirror(key === 'd' || key === 'arrowright' ? 1 : -1);
   } else if (gameState.status === GAME_STATUS.PLAYING && PLAYER_MOVEMENT_KEYS.has(key)) {
     event.preventDefault();
     pressedKeys.add(key);
@@ -1157,9 +1205,14 @@ function drawQuartzMirror(mirror) {
 
   ctx.strokeStyle = aligned ? 'rgba(115, 255, 218, 0.75)' : 'rgba(117, 213, 255, 0.48)';
   ctx.lineWidth = selected ? 2.5 : 1.5;
+  if (selected) {
+    ctx.shadowColor = aligned ? '#71ffdb' : '#59dfff';
+    ctx.shadowBlur = 20;
+  }
   ctx.beginPath();
   ctx.arc(0, 0, 68, 0, Math.PI * 2);
   ctx.stroke();
+  ctx.shadowBlur = 0;
 
   // Target bearing notch on the fixed horizon ring.
   ctx.save();
@@ -1253,7 +1306,11 @@ function drawQuartzMirror(mirror) {
 
   ctx.font = '500 12px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
   ctx.fillStyle = 'rgba(220, 229, 250, 0.78)';
-  ctx.fillText(`MIRROR ${Math.round(mirror.rotation)}°  /  TARGET ${mirror.target}°`, 0, 82);
+  ctx.fillText(
+    `${selected ? 'SELECTED  ·  ' : ''}${Math.round(mirror.rotation)}°  /  TARGET ${mirror.target}°`,
+    0,
+    82
+  );
 
   if (aligned) {
     ctx.fillStyle = '#91ffe0';
@@ -1261,10 +1318,6 @@ function drawQuartzMirror(mirror) {
     ctx.shadowBlur = 14;
     ctx.font = '700 12px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
     ctx.fillText('✓ ALIGNED', 0, 104);
-  } else if (selected) {
-    ctx.fillStyle = '#ffe3a0';
-    ctx.font = '600 11px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-    ctx.fillText('SELECTED', 0, 104);
   }
   ctx.restore();
 }
@@ -1272,6 +1325,10 @@ function drawQuartzMirror(mirror) {
 function renderSextantArray() {
   for (let i = 0; i < gameState.level.mirrors.length; i += 1) {
     drawQuartzMirror(gameState.level.mirrors[i]);
+  }
+  const controls = getMirrorRotationButtons();
+  for (let i = 0; i < controls.length; i += 1) {
+    drawCanvasButton(controls[i], false);
   }
 }
 
@@ -1291,7 +1348,7 @@ function renderNavigationHud() {
 
   ctx.fillStyle = 'rgba(230, 238, 255, 0.82)';
   ctx.font = '400 14px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.fillText('CLICK MIRROR OR Q / E TO ROTATE  |  WASD TO SAIL', 50, 82);
+  ctx.fillText('SELECT MIRROR  |  A / D OR ← / → TO ROTATE', 50, 82);
   ctx.restore();
 
   renderSextantArray();
