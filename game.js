@@ -1393,6 +1393,11 @@ function retryCurrentLevel() {
   setGameState(GAME_STATUS.PLAYING);
 }
 
+function startNewGame() {
+  gameState.level.index = LEVEL_DEFINITIONS[0].index;
+  setGameState(GAME_STATUS.PLAYING);
+}
+
 function handleButtonClick(buttonId) {
   triggerButtonClickAnimation(buttonId);
   if (buttonId === 'toggleMute') {
@@ -1407,7 +1412,7 @@ function handleButtonClick(buttonId) {
   }
 
   if (buttonId === 'play') {
-    setGameState(GAME_STATUS.PLAYING);
+    startNewGame();
   } else if (buttonId === 'pause') {
     setGameState(GAME_STATUS.PAUSED);
   } else if (buttonId === 'resume') {
@@ -1496,15 +1501,17 @@ function handleKeyDown(event) {
   if (gameState.status === GAME_STATUS.MENU) {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      setGameState(GAME_STATUS.PLAYING);
+      startNewGame();
     }
   } else if (event.key === 'Escape') {
     event.preventDefault();
-    setGameState(
-      gameState.status === GAME_STATUS.PAUSED
-        ? GAME_STATUS.PLAYING
-        : GAME_STATUS.MENU
-    );
+    if (gameState.status === GAME_STATUS.PLAYING) {
+      setGameState(GAME_STATUS.PAUSED);
+    } else if (gameState.status === GAME_STATUS.PAUSED) {
+      setGameState(GAME_STATUS.PLAYING);
+    } else {
+      setGameState(GAME_STATUS.MENU);
+    }
   } else if (
     gameState.status === GAME_STATUS.PLAYING &&
     ['a', 'd', 'arrowleft', 'arrowright'].includes(key)
